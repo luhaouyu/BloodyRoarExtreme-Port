@@ -1,0 +1,13 @@
+# Game dumps, recompiled C++, and build artifacts
+assets/
+generated/
+iso/
+out/
+cap/
+third_party/
+.gradle/
+android/build/
+android/.cxx/
+local.properties
+*.apk
+*.log
