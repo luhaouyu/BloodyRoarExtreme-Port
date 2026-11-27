@@ -506,7 +506,35 @@ HLE_STDCALL(D3D_MakeRequestedSpace, 2) {
 }
 
 HLE_STDCALL(D3DDevice_BlockUntilVerticalBlank, 0) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    using clock = std::chrono::steady_clock;
+    // Wait for the next real vertical blank (the 60 Hz host thread bumps VBlankCount) instead of a fixed 16 ms
+    // sleep: a fixed sleep stacks on top of the frame's own work and drops the title below 60 ticks per second.
+    auto t0 = clock::now();
+    if (kVBlank) {
+        uint32_t start = Dev(XDK_CDevice_VBlankCount);
+        auto deadline = t0 + std::chrono::milliseconds(40);  // never hang if the blank thread is not running
+        while (Dev(XDK_CDevice_VBlankCount) == start && clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+    } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    // per-second stats: how often the title blocks and for how long, against the blanks that passed
+    static auto s_win = t0;
+    static uint32_t s_calls = 0, s_vb0 = kVBlank ? Dev(XDK_CDevice_VBlankCount) : 0;
+    static double s_wait_ms = 0;
+    auto t1 = clock::now();
+    s_calls++;
+    s_wait_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    double span = std::chrono::duration<double>(t1 - s_win).count();
+    if (span >= 1.0) {
+        uint32_t vb = kVBlank ? Dev(XDK_CDevice_VBlankCount) : 0;
+        LOGI("perf: vblank wait calls %.1f/s avg wait %.1f ms | blanks %.1f/s", s_calls / span, s_wait_ms / s_calls,
+             (vb - s_vb0) / span);
+        s_win = t1;
+        s_calls = 0;
+        s_wait_ms = 0;
+        s_vb0 = vb;
+    }
     return 0;
 }
 HLE_STDCALL(D3DDevice_SetFlickerFilter, 1) { return 0; }

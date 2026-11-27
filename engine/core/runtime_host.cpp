@@ -135,16 +135,48 @@ void FinishHandover() {}
 std::recursive_mutex& UiLock() { return br::host::g_ui_lock; }
 
 void Pace() {
+    using clock = std::chrono::steady_clock;
+    // Per-second perf line: swaps/s, frame time (avg/max), how much of the frame was spent sleeping in the
+    // limiter (headroom) and how many frames overran the limiter period (the game then runs slower than real time).
+    static auto s_win_start = clock::now();
+    static auto s_prev = clock::now();
+    static uint32_t s_frames = 0, s_over = 0;
+    static double s_sum_ms = 0, s_max_ms = 0, s_slept_ms = 0;
+
+    auto entered = clock::now();
     br::host::RecordPresentedFrame();
     uint32_t cap = br::config::Current().fps_limit;
-    if (cap == 0) return;
-    using clock = std::chrono::steady_clock;
-    auto period = std::chrono::microseconds(1000000 / std::max(cap, 15u));
-    auto now = clock::now();
-    if (br::host::g_next_pace < now - period * 2) br::host::g_next_pace = now;
-    br::host::g_next_pace += period;
-    if (br::host::g_next_pace > now) {
-        std::this_thread::sleep_until(br::host::g_next_pace);
+    double sleep_ms = 0;
+    bool overran = false;
+    if (cap != 0) {
+        auto period = std::chrono::microseconds(1000000 / std::max(cap, 15u));
+        auto now = clock::now();
+        if (br::host::g_next_pace < now - period * 2) br::host::g_next_pace = now;
+        br::host::g_next_pace += period;
+        if (br::host::g_next_pace > now) {
+            std::this_thread::sleep_until(br::host::g_next_pace);
+            sleep_ms = std::chrono::duration<double, std::milli>(clock::now() - now).count();
+        } else {
+            overran = true;
+        }
+    }
+
+    auto done = clock::now();
+    double frame_ms = std::chrono::duration<double, std::milli>(done - s_prev).count();
+    s_prev = done;
+    (void)entered;
+    s_frames++;
+    s_sum_ms += frame_ms;
+    s_max_ms = std::max(s_max_ms, frame_ms);
+    s_slept_ms += sleep_ms;
+    if (overran) s_over++;
+    double span = std::chrono::duration<double>(done - s_win_start).count();
+    if (span >= 1.0) {
+        LOGI("perf: %.1f swaps/s cap=%u | frame avg %.1f ms max %.1f ms | limiter sleep %.1f ms/frame | overran %u/%u",
+             s_frames / span, cap, s_sum_ms / s_frames, s_max_ms, s_slept_ms / s_frames, s_over, s_frames);
+        s_win_start = done;
+        s_frames = s_over = 0;
+        s_sum_ms = s_max_ms = s_slept_ms = 0;
     }
 }
 
