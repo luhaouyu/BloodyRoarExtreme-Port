@@ -87,6 +87,7 @@ target_include_directories(brextreme PRIVATE
 target_compile_definitions(brextreme PRIVATE
     XBE_VERBOSE_LOG=1
     XBE_RENDER_THREAD=1
+    ENABLE_HLSL=1   # glslang exposes TShader::setHlslIoMapping only when this is defined (not propagated by glslang)
 )
 
 target_compile_options(brextreme PRIVATE
