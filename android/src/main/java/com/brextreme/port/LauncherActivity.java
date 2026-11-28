@@ -6,7 +6,6 @@ import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.media.MediaPlayer;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -19,7 +18,6 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.VideoView;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -45,7 +43,6 @@ public class LauncherActivity extends Activity {
     private TextView tabPlay, tabSettings, tabLogs;
     private TextView clockBatteryView;
     private View playContainer;
-    private VideoView backgroundVideo;
     private ConsoleOverlayMenu embeddedSettings;
 
     private TextView statusBadgeView;
@@ -75,22 +72,6 @@ public class LauncherActivity extends Activity {
         GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {0xFF0A0C12, 0xFF171324, 0xFF07090E});
         root.setBackground(bg);
-        backgroundVideo = new VideoView(this);
-        backgroundVideo.setVideoURI(android.net.Uri.parse("android.resource://" + getPackageName() + "/" + R.raw.launcher_background));
-        backgroundVideo.setOnPreparedListener(player -> {
-            player.setLooping(true);
-            player.setVolume(0f, 0f);
-            player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING);
-            scaleLauncherVideo(player.getVideoWidth(), player.getVideoHeight());
-            if (hasWindowFocus()) player.start();
-        });
-        backgroundVideo.setOnErrorListener((player, what, extra) -> true);
-        root.addView(backgroundVideo, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        View scrim = new View(this);
-        scrim.setBackgroundColor(0x9907090E);
-        root.addView(scrim, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
@@ -195,16 +176,17 @@ public class LauncherActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_VERTICAL);
 
+        // Clean large minimalist title (just like reference)
         TextView gameTitle = new TextView(this);
         gameTitle.setText("Bloody Roar: Extreme");
-        gameTitle.setTextSize(28);
+        gameTitle.setTextSize(24);
         gameTitle.setTextColor(0xFFF8FAFC);
-        gameTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        gameTitle.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
         col.addView(gameTitle);
 
         // Storage permission banner (hidden once granted)
         permBanner = new TextView(this);
-        permBanner.setText("Grant storage access to find your game");
+        permBanner.setText("Tap to grant Internal Storage access (/storage/emulated/0/Project/)");
         permBanner.setTextSize(12);
         permBanner.setTextColor(0xFF0D1117);
         permBanner.setTypeface(Typeface.DEFAULT_BOLD);
@@ -216,7 +198,7 @@ public class LauncherActivity extends Activity {
         pLp.topMargin = dp(8);
         col.addView(permBanner, pLp);
 
-        // Horizontal game tile row (primary game card + compact controls)
+        // Horizontal game tile row (Main white-bordered game cover + compact secondary tiles)
         LinearLayout tileRow = new LinearLayout(this);
         tileRow.setOrientation(LinearLayout.HORIZONTAL);
         tileRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -405,21 +387,6 @@ public class LauncherActivity extends Activity {
         return row;
     }
 
-    private void scaleLauncherVideo(int videoWidth, int videoHeight) {
-        if (backgroundVideo == null || videoWidth <= 0 || videoHeight <= 0) return;
-        backgroundVideo.post(() -> {
-            int viewWidth = backgroundVideo.getWidth();
-            int viewHeight = backgroundVideo.getHeight();
-            if (viewWidth <= 0 || viewHeight <= 0) return;
-
-            float scale = Math.max((float) viewWidth / videoWidth, (float) viewHeight / videoHeight);
-            int scaledWidth = Math.round(videoWidth * scale);
-            int scaledHeight = Math.round(videoHeight * scale);
-            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(scaledWidth, scaledHeight, Gravity.CENTER);
-            backgroundVideo.setLayoutParams(params);
-        });
-    }
-
     private void switchMode(int mode) {
         currentMode = (mode + 3) % 3;
         styleTopTab(tabPlay, currentMode == MODE_PLAY);
@@ -474,7 +441,6 @@ public class LauncherActivity extends Activity {
         super.onResume();
         hideSystemUi();
         refreshStatus();
-        if (backgroundVideo != null && !backgroundVideo.isPlaying()) backgroundVideo.start();
         clockHandler.removeCallbacks(clockTick);
         clockHandler.post(clockTick);
     }
@@ -483,7 +449,6 @@ public class LauncherActivity extends Activity {
     protected void onPause() {
         super.onPause();
         clockHandler.removeCallbacks(clockTick);
-        if (backgroundVideo != null && backgroundVideo.isPlaying()) backgroundVideo.pause();
     }
 
     private void refreshStatus() {

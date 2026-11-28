@@ -12,7 +12,6 @@ import android.os.ParcelFileDescriptor;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.view.Gravity;
-import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -43,34 +42,6 @@ public class GameActivity extends SDLActivity {
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private boolean hudRunning = false;
-    private boolean gamepadConnected = false;
-    private final Runnable gamepadCheck = new Runnable() {
-        @Override
-        public void run() {
-            if (isFinishing() || padView == null) return;
-            refreshGamepadVisibility();
-            uiHandler.postDelayed(this, 1000);
-        }
-    };
-
-    private boolean hasConnectedGamepad() {
-        for (int id : InputDevice.getDeviceIds()) {
-            InputDevice device = InputDevice.getDevice(id);
-            if (device == null || device.isVirtual()) continue;
-            int sources = device.getSources();
-            if ((sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                    || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) return true;
-        }
-        return false;
-    }
-
-    private void refreshGamepadVisibility() {
-        boolean connected = hasConnectedGamepad();
-        if (gamepadConnected == connected || padView == null) return;
-        gamepadConnected = connected;
-        if (connected) padView.releaseAllInputs();
-        padView.setVisibility(connected ? View.GONE : View.VISIBLE);
-    }
 
     @Override
     protected String[] getLibraries() {
@@ -114,8 +85,6 @@ public class GameActivity extends SDLActivity {
         }
 
         buildOverlays();
-        refreshGamepadVisibility();
-        uiHandler.post(gamepadCheck);
         wireNativeCallbacks();
         startHudUpdater();
     }
@@ -286,16 +255,7 @@ public class GameActivity extends SDLActivity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        refreshGamepadVisibility();
-        uiHandler.removeCallbacks(gamepadCheck);
-        uiHandler.post(gamepadCheck);
-    }
-
-    @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        refreshGamepadVisibility();
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (padView.isEditMode()) {
                 padView.setEditMode(false);
@@ -311,7 +271,6 @@ public class GameActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         hudRunning = false;
-        uiHandler.removeCallbacks(gamepadCheck);
         NativeEngine.setMenuNavListener(null);
         NativeEngine.setRumbleListener(null);
         super.onDestroy();
