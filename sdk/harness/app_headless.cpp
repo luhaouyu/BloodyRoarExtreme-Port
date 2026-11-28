@@ -48,5 +48,6 @@ std::recursive_mutex& UiLock() {
 }
 
 void Pace() {}
+bool SkipRenderFrame() { return false; }
 
 }  // namespace app

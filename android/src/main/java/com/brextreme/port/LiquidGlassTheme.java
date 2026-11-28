@@ -2,28 +2,31 @@ package com.brextreme.port;
 
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.RadialGradient;
 import android.graphics.RectF;
-import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 
 /**
- * Visual theme engine:
- *  - Pure Liquid Glass shaders for EVERY button (including Obsidian Dark Liquid Glass for Black/D-Pad/Shoulders/System)
- *  - Realistic 3D Console Thumbstick renderer (matte concave rubber dome, 3D tilting shaft, tactile grip ring,
- *    recessed socket well, and dynamic shadow/specular shift — NOT liquid glass).
+ * Minimalist Dark Frosted-Glass visual theme engine.
+ * Designed for zero per-frame object allocations during touch overlay drawing so low-end
+ * devices incur zero GC pressure while the Vulkan game runs underneath.
  */
 public final class LiquidGlassTheme {
     private static final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private static final Path clipPath = new Path();
-    private static final RectF tmpRect = new RectF();
+    private static final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint badgeFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint badgeText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final RectF tmp = new RectF();
+    private static final Path path = new Path();
 
     static {
         stroke.setStyle(Paint.Style.STROKE);
+        text.setTextAlign(Paint.Align.CENTER);
+        badgeText.setTextAlign(Paint.Align.CENTER);
+        badgeText.setTypeface(Typeface.DEFAULT_BOLD);
     }
 
     private LiquidGlassTheme() {}
@@ -34,231 +37,337 @@ public final class LiquidGlassTheme {
     }
 
     /**
-     * Draws a rounded-pill or circular Liquid Glass button.
-     * Supports both vibrant tinted glass (A/B/X/Y/Macros) and Obsidian Dark Liquid Glass (Black/D-Pad/LT/RT/Start/Back).
+     * Minimalist dark translucent circular button with crisp hairline rim (face buttons A/B/X/Y).
      */
-    public static void drawLiquidButton(Canvas c, RectF bounds, float cornerRadius,
-                                        int tintRgb, boolean darkGlass, boolean pressed,
-                                        boolean selectedForEdit, float opacity) {
-        float w = bounds.width();
-        float h = bounds.height();
-        float cx = bounds.centerX();
-        float cy = bounds.centerY();
-
-        // 1. Soft ambient drop shadow beneath the glass
-        tmpRect.set(bounds.left, bounds.top + h * 0.06f, bounds.right, bounds.bottom + h * 0.12f);
-        fill.setShader(null);
-        fill.setColor(withAlpha(0x000000, Math.round((pressed ? 0x55 : 0x70) * opacity)));
-        c.drawRoundRect(tmpRect, cornerRadius, cornerRadius, fill);
-
-        // 2. Main translucent glass body gradient
-        int topColor;
-        int bottomColor;
-        if (darkGlass) {
-            // Obsidian / smoked liquid glass for dark/black controls
-            topColor = withAlpha(pressed ? 0x2A3242 : 0x161B26, Math.round((pressed ? 0xC8 : 0x9E) * opacity));
-            bottomColor = withAlpha(pressed ? 0x10141C : 0x080B10, Math.round((pressed ? 0xE0 : 0xBA) * opacity));
-        } else {
-            topColor = withAlpha(tintRgb, Math.round((pressed ? 0x8E : 0x42) * opacity));
-            bottomColor = withAlpha(tintRgb, Math.round((pressed ? 0xCC : 0x7E) * opacity));
+    public static void drawMinimalCircle(Canvas c, float cx, float cy, float r,
+                                         String mainText, String subHint, int hintSide,
+                                         boolean pressed, boolean selectedForEdit, float opacity) {
+        // Outer soft halo when pressed
+        if (pressed) {
+            fill.setColor(withAlpha(0xFFFFFF, Math.round(0x28 * opacity)));
+            c.drawCircle(cx, cy, r * 1.12f, fill);
         }
-        fill.setShader(new LinearGradient(0, bounds.top, 0, bounds.bottom,
-                topColor, bottomColor, Shader.TileMode.CLAMP));
-        c.drawRoundRect(bounds, cornerRadius, cornerRadius, fill);
 
-        // 3. Internal bottom refraction caustic glow (clipped inside glass silhouette)
-        clipPath.reset();
-        clipPath.addRoundRect(bounds, cornerRadius, cornerRadius, Path.Direction.CW);
-        c.save();
-        c.clipPath(clipPath);
+        // Frosted obsidian body
+        fill.setColor(withAlpha(pressed ? 0x262B36 : 0x0E1117, Math.round((pressed ? 0xCC : 0x8E) * opacity)));
+        c.drawCircle(cx, cy, r, fill);
 
-        int glowTint = darkGlass ? (pressed ? 0x99C8FF : 0x6088B8) : Color.WHITE;
-        int glowAlpha = Math.round((darkGlass ? (pressed ? 0x66 : 0x36) : (pressed ? 0x88 : 0x58)) * opacity);
-        fill.setShader(new RadialGradient(cx, bounds.bottom, Math.max(w, h) * 0.72f,
-                withAlpha(glowTint, glowAlpha), 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(bounds, fill);
+        // Subtle inner ring highlight
+        stroke.setStrokeWidth(Math.max(1.2f, r * 0.045f));
+        stroke.setColor(withAlpha(0xFFFFFF, Math.round((pressed ? 0x35 : 0x16) * opacity)));
+        c.drawCircle(cx, cy, r * 0.86f, stroke);
 
-        // 4. Liquid glass top specular crescent highlight
-        float specW = w * 0.68f;
-        float specH = h * 0.28f;
-        tmpRect.set(cx - specW * 0.5f, bounds.top + h * 0.08f, cx + specW * 0.5f, bounds.top + h * 0.08f + specH);
-        int specAlpha = Math.round((darkGlass ? (pressed ? 0xA5 : 0x88) : (pressed ? 0xD0 : 0xB8)) * opacity);
-        fill.setShader(new LinearGradient(0, tmpRect.top, 0, tmpRect.bottom,
-                withAlpha(Color.WHITE, specAlpha), 0x00FFFFFF, Shader.TileMode.CLAMP));
-        c.drawOval(tmpRect, fill);
+        // Crisp hairline border
+        stroke.setStrokeWidth(Math.max(1.5f, r * (selectedForEdit ? 0.08f : 0.055f)));
+        stroke.setColor(selectedForEdit ? 0xFFFFD43B
+                : withAlpha(0xFFFFFF, Math.round((pressed ? 0xEE : 0x62) * opacity)));
+        c.drawCircle(cx, cy, r, stroke);
 
-        c.restore();
-        fill.setShader(null);
+        // Center glyph / label
+        text.setTypeface(Typeface.DEFAULT_BOLD);
+        text.setTextAlign(Paint.Align.CENTER);
+        float ts = r * (mainText.length() > 2 ? 0.56f : 0.78f);
+        text.setTextSize(ts);
+        text.setColor(withAlpha(0xFFFFFF, Math.round((pressed ? 0xFF : 0xE6) * opacity)));
+        c.drawText(mainText, cx, cy + ts * 0.35f, text);
 
-        // 5. Crisp directional liquid glass bevel rim light
-        stroke.setStrokeWidth(Math.max(2f, Math.min(w, h) * (selectedForEdit ? 0.06f : 0.036f)));
-        if (selectedForEdit) {
-            stroke.setShader(null);
-            stroke.setColor(0xFFFFD43B);
-        } else {
-            int rimTop = withAlpha(Color.WHITE, Math.round((pressed ? 0xF5 : 0xD8) * opacity));
-            int rimBot = withAlpha(darkGlass ? 0x88A8CC : tintRgb, Math.round((pressed ? 0x99 : 0x48) * opacity));
-            stroke.setShader(new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
-                    rimTop, rimBot, Shader.TileMode.CLAMP));
+        // Optional minimalist side hint (like "Throw", "Rush", "Attack", "Jump")
+        if (subHint != null && !subHint.isEmpty()) {
+            text.setTypeface(Typeface.DEFAULT);
+            float hs = r * 0.36f;
+            text.setTextSize(hs);
+            text.setColor(withAlpha(0xE2E8F0, Math.round(0xC0 * opacity)));
+            if (hintSide < 0) {
+                text.setTextAlign(Paint.Align.RIGHT);
+                c.drawText(subHint, cx - r * 1.24f, cy + hs * 0.35f, text);
+            } else if (hintSide > 0) {
+                text.setTextAlign(Paint.Align.LEFT);
+                c.drawText(subHint, cx + r * 1.24f, cy + hs * 0.35f, text);
+            } else {
+                text.setTextAlign(Paint.Align.CENTER);
+                c.drawText(subHint, cx, cy - r * 1.26f, text);
+            }
+            text.setTextAlign(Paint.Align.CENTER);
         }
-        c.drawRoundRect(bounds, cornerRadius, cornerRadius, stroke);
-        stroke.setShader(null);
     }
 
     /**
-     * Draws a realistic 3D physical console analog thumbstick (matte rubber dome, concave top dish,
-     * raised tactile grip ring, foreshortened 3D shaft, recessed socket well, and dynamic shadows).
+     * Minimalist horizontal shoulder/trigger pill matching reference UI:
+     *   [LT]  Guard   /   [LB]  Beast   /   [RT]  Attack   /   [RB]  Special
      */
-    public static void drawRealistic3DStick(Canvas c, float cx, float cy, float wellR,
-                                            float tiltX, float tiltY, boolean active,
-                                            boolean selectedForEdit, float opacity) {
-        float mag = (float) Math.hypot(tiltX, tiltY);
+    public static void drawMinimalShoulderPill(Canvas c, RectF bounds, String badge, String label,
+                                               boolean pressed, boolean selectedForEdit, float opacity) {
+        float h = bounds.height();
+        float corner = h * 0.5f;
 
-        // 1. Outer rubberized controller collar & recessed dark socket housing
-        fill.setShader(new RadialGradient(cx, cy - wellR * 0.12f, wellR * 1.08f,
-                new int[] {
-                        withAlpha(0x050608, Math.round(0xE8 * opacity)),
-                        withAlpha(0x101218, Math.round(0xD8 * opacity)),
-                        withAlpha(0x232730, Math.round(0xC8 * opacity)),
-                        withAlpha(0x3B404E, Math.round(0xA8 * opacity))
-                },
-                new float[] {0f, 0.62f, 0.88f, 1f}, Shader.TileMode.CLAMP));
-        c.drawCircle(cx, cy, wellR, fill);
+        // Translucent dark capsule body
+        fill.setColor(withAlpha(pressed ? 0x262C38 : 0x0C1016, Math.round((pressed ? 0xCE : 0x86) * opacity)));
+        c.drawRoundRect(bounds, corner, corner, fill);
 
-        // Recessed inner gate ring (classic Xbox circular gate shadow)
-        fill.setShader(new RadialGradient(cx, cy + wellR * 0.15f, wellR * 0.88f,
-                new int[] {
-                        withAlpha(0x030305, Math.round(0xEE * opacity)),
-                        withAlpha(0x0A0B0F, Math.round(0xDD * opacity)),
-                        withAlpha(0x1B1E26, Math.round(0x90 * opacity))
-                },
-                new float[] {0f, 0.72f, 1f}, Shader.TileMode.CLAMP));
-        c.drawCircle(cx, cy, wellR * 0.86f, fill);
-        fill.setShader(null);
+        // Crisp hairline border
+        stroke.setStrokeWidth(Math.max(1.4f, h * (selectedForEdit ? 0.08f : 0.045f)));
+        stroke.setColor(selectedForEdit ? 0xFFFFD43B
+                : withAlpha(0xFFFFFF, Math.round((pressed ? 0xEE : 0x4C) * opacity)));
+        c.drawRoundRect(bounds, corner, corner, stroke);
 
-        // Outer metallic/matte bevel rim around socket
-        stroke.setStrokeWidth(Math.max(2f, wellR * 0.045f));
-        if (selectedForEdit) {
-            stroke.setShader(null);
-            stroke.setColor(0xFFFFD43B);
-        } else {
-            stroke.setShader(new LinearGradient(cx - wellR, cy - wellR, cx + wellR, cy + wellR,
-                    withAlpha(0x646B7A, Math.round(0xCC * opacity)),
-                    withAlpha(0x12141A, Math.round(0xCC * opacity)), Shader.TileMode.CLAMP));
+        // Crisp white rounded badge chip on left (e.g. "LT", "LB", "RT", "RB")
+        float pad = h * 0.16f;
+        float bw = Math.max(h * 0.88f, h * 0.42f * badge.length());
+        float bh = h - pad * 2f;
+        tmp.set(bounds.left + pad, bounds.top + pad, bounds.left + pad + bw, bounds.bottom - pad);
+        badgeFill.setColor(withAlpha(0xFFFFFF, Math.round((pressed ? 0xFF : 0xE8) * opacity)));
+        c.drawRoundRect(tmp, bh * 0.35f, bh * 0.35f, badgeFill);
+
+        float bts = bh * 0.56f;
+        badgeText.setTextSize(bts);
+        badgeText.setColor(withAlpha(0x0D1117, Math.round(0xF5 * opacity)));
+        c.drawText(badge, tmp.centerX(), tmp.centerY() + bts * 0.36f, badgeText);
+
+        // Clean minimalist label on right
+        if (label != null && !label.isEmpty()) {
+            text.setTypeface(Typeface.DEFAULT);
+            text.setTextAlign(Paint.Align.LEFT);
+            float lts = h * 0.40f;
+            text.setTextSize(lts);
+            text.setColor(withAlpha(0xF1F5F9, Math.round((pressed ? 0xFF : 0xD8) * opacity)));
+            c.drawText(label, tmp.right + h * 0.28f, bounds.centerY() + lts * 0.35f, text);
+            text.setTextAlign(Paint.Align.CENTER);
         }
-        c.drawCircle(cx, cy, wellR, stroke);
-        stroke.setShader(null);
-
-        // 2. Cap kinematics: cap travels up to 58% of well radius and lifts slightly toward camera
-        float capBaseR = wellR * 0.54f * (1f + 0.055f * mag);
-        float capX = cx + tiltX * wellR * 0.56f;
-        float capY = cy + tiltY * wellR * 0.56f;
-
-        // 3. Cast shadow on socket floor (shifts down-right away from overhead light)
-        float shX = capX + capBaseR * (0.18f + 0.12f * tiltX);
-        float shY = capY + capBaseR * (0.30f + 0.12f * tiltY);
-        fill.setShader(new RadialGradient(shX, shY, capBaseR * 1.15f,
-                withAlpha(0x000000, Math.round(0xB8 * opacity)), 0x00000000, Shader.TileMode.CLAMP));
-        c.drawCircle(shX, shY, capBaseR * 1.15f, fill);
-
-        // 4. 3D cylindrical neck/shaft connecting socket center to underside of tilted cap
-        if (mag > 0.04f) {
-            stroke.setStrokeCap(Paint.Cap.ROUND);
-            stroke.setStrokeWidth(capBaseR * 0.56f);
-            stroke.setShader(new LinearGradient(cx, cy, capX, capY,
-                    withAlpha(0x0B0C10, Math.round(0xEE * opacity)),
-                    withAlpha(0x2D313B, Math.round(0xEE * opacity)), Shader.TileMode.CLAMP));
-            c.drawLine(cx, cy, capX, capY, stroke);
-            stroke.setShader(null);
-            stroke.setStrokeCap(Paint.Cap.BUTT);
-        }
-
-        // 5. Realistic 3D Rubber Cap (slightly foreshortened ellipse perpendicular to tilt direction)
-        c.save();
-        c.translate(capX, capY);
-        float angleDeg = (float) Math.toDegrees(Math.atan2(tiltY, tiltX));
-        c.rotate(angleDeg);
-        // Perspective squeeze along tilt axis (real tilted disc looks slightly elliptical)
-        float scaleAlong = 1f - 0.10f * mag;
-        c.scale(scaleAlong, 1f);
-        c.rotate(-angleDeg);
-
-        // 5a. Outer textured rubber skirt of the thumbstick cap
-        float litX = -capBaseR * (0.30f + 0.18f * tiltX);
-        float litY = -capBaseR * (0.35f + 0.18f * tiltY);
-        fill.setShader(new RadialGradient(litX, litY, capBaseR * 1.45f,
-                new int[] {
-                        withAlpha(active ? 0x5A6170 : 0x4E5462, Math.round(0xF8 * opacity)),
-                        withAlpha(0x2A2D36, Math.round(0xFA * opacity)),
-                        withAlpha(0x16181E, Math.round(0xFC * opacity)),
-                        withAlpha(0x0A0B0F, Math.round(0xFF * opacity))
-                },
-                new float[] {0f, 0.38f, 0.78f, 1f}, Shader.TileMode.CLAMP));
-        c.drawCircle(0, 0, capBaseR, fill);
-
-        // 5b. Knurled tactile outer rim ring
-        stroke.setStrokeWidth(Math.max(2f, capBaseR * 0.09f));
-        stroke.setShader(new LinearGradient(-capBaseR, -capBaseR, capBaseR, capBaseR,
-                withAlpha(0x747C8E, Math.round(0xD8 * opacity)),
-                withAlpha(0x12141A, Math.round(0xD8 * opacity)), Shader.TileMode.CLAMP));
-        c.drawCircle(0, 0, capBaseR * 0.90f, stroke);
-        stroke.setShader(null);
-
-        // 5c. Concave thumb dish (INVERTED light direction: darker top-left, lighter bottom-right inside cup!)
-        float dishR = capBaseR * 0.72f;
-        fill.setShader(new RadialGradient(dishR * 0.28f, dishR * 0.32f, dishR * 1.25f,
-                new int[] {
-                        withAlpha(0x3B404C, Math.round(0xF5 * opacity)),
-                        withAlpha(0x1F222A, Math.round(0xF8 * opacity)),
-                        withAlpha(0x0E1015, Math.round(0xFA * opacity))
-                },
-                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
-        c.drawCircle(0, 0, dishR, fill);
-        fill.setShader(null);
-
-        // 5d. Subtle concentric grip grooves + 4 Xbox tactile rubber nubs on rim
-        stroke.setStrokeWidth(Math.max(1.2f, capBaseR * 0.03f));
-        stroke.setColor(withAlpha(0x08090C, Math.round(0x99 * opacity)));
-        c.drawCircle(0, 0, dishR * 0.72f, stroke);
-        c.drawCircle(0, 0, dishR * 0.44f, stroke);
-
-        fill.setColor(withAlpha(0x6D7588, Math.round(0xCC * opacity)));
-        float nubDist = capBaseR * 0.81f;
-        float nubR = Math.max(2f, capBaseR * 0.055f);
-        c.drawCircle(0, -nubDist, nubR, fill);
-        c.drawCircle(0, nubDist, nubR, fill);
-        c.drawCircle(-nubDist, 0, nubR, fill);
-        c.drawCircle(nubDist, 0, nubR, fill);
-
-        // 5e. Subtle matte rubber rim catchlight
-        stroke.setStrokeWidth(Math.max(1.5f, capBaseR * 0.04f));
-        stroke.setShader(new LinearGradient(-capBaseR, -capBaseR, capBaseR, capBaseR,
-                withAlpha(0x98A2B8, Math.round((active ? 0xAA : 0x77) * opacity)),
-                0x00000000, Shader.TileMode.CLAMP));
-        c.drawCircle(0, 0, capBaseR * 0.98f, stroke);
-        stroke.setShader(null);
-
-        c.restore();
     }
 
-    /** Creates a Liquid Glass drawable for Android Views (Launcher cards, Console Overlay modal, pills). */
+    /**
+     * Minimalist bottom-center split bar matching reference UI:
+     *   [ ≡ Menu  |  ❐ Start ]
+     */
+    public static void drawMinimalSplitPill(Canvas c, RectF bounds, String leftLabel, String rightLabel,
+                                            boolean leftPressed, boolean rightPressed,
+                                            boolean selectedForEdit, float opacity) {
+        float h = bounds.height();
+        float corner = h * 0.5f;
+        float midX = bounds.centerX();
+
+        // Main capsule background
+        fill.setColor(withAlpha(0x0C1016, Math.round(0x8A * opacity)));
+        c.drawRoundRect(bounds, corner, corner, fill);
+
+        // Active half highlight
+        if (leftPressed) {
+            tmp.set(bounds.left, bounds.top, midX, bounds.bottom);
+            fill.setColor(withAlpha(0xFFFFFF, Math.round(0x28 * opacity)));
+            c.drawRoundRect(tmp, corner, corner, fill);
+        } else if (rightPressed) {
+            tmp.set(midX, bounds.top, bounds.right, bounds.bottom);
+            fill.setColor(withAlpha(0xFFFFFF, Math.round(0x28 * opacity)));
+            c.drawRoundRect(tmp, corner, corner, fill);
+        }
+
+        // Hairline outer border
+        stroke.setStrokeWidth(Math.max(1.4f, h * (selectedForEdit ? 0.08f : 0.045f)));
+        stroke.setColor(selectedForEdit ? 0xFFFFD43B : withAlpha(0xFFFFFF, Math.round(0x4C * opacity)));
+        c.drawRoundRect(bounds, corner, corner, stroke);
+
+        // Center divider hairline
+        stroke.setStrokeWidth(Math.max(1.2f, h * 0.035f));
+        stroke.setColor(withAlpha(0xFFFFFF, Math.round(0x38 * opacity)));
+        c.drawLine(midX, bounds.top + h * 0.24f, midX, bounds.bottom - h * 0.24f, stroke);
+
+        // Left & right labels
+        text.setTypeface(Typeface.DEFAULT);
+        text.setTextAlign(Paint.Align.CENTER);
+        float ts = h * 0.39f;
+        text.setTextSize(ts);
+        text.setColor(withAlpha(0xF8FAFC, Math.round((leftPressed ? 0xFF : 0xDC) * opacity)));
+        c.drawText(leftLabel, (bounds.left + midX) * 0.5f, bounds.centerY() + ts * 0.35f, text);
+
+        text.setColor(withAlpha(0xF8FAFC, Math.round((rightPressed ? 0xFF : 0xDC) * opacity)));
+        c.drawText(rightLabel, (midX + bounds.right) * 0.5f, bounds.centerY() + ts * 0.35f, text);
+    }
+
+    /**
+     * Minimalist unified cross D-Pad matching reference UI:
+     * Clean dark translucent cross with crisp hairline outline and 4 directional white triangles.
+     */
+    public static void drawMinimalDpad(Canvas c, float cx, float cy, float r, int dirMask,
+                                       boolean selectedForEdit, float opacity) {
+        float arm = r * 0.34f;
+        float corner = r * 0.14f;
+
+        // Build clean rounded cross outline (horizontal + vertical rounded bars)
+        fill.setColor(withAlpha(0x0E1218, Math.round(0x94 * opacity)));
+        tmp.set(cx - arm, cy - r, cx + arm, cy + r);
+        c.drawRoundRect(tmp, corner, corner, fill);
+        tmp.set(cx - r, cy - arm, cx + r, cy + arm);
+        c.drawRoundRect(tmp, corner, corner, fill);
+
+        // Subtle pressed direction highlight
+        fill.setColor(withAlpha(0xFFFFFF, Math.round(0x34 * opacity)));
+        if ((dirMask & 1) != 0) { // UP
+            tmp.set(cx - arm, cy - r, cx + arm, cy - arm * 0.6f);
+            c.drawRoundRect(tmp, corner, corner, fill);
+        }
+        if ((dirMask & 2) != 0) { // DOWN
+            tmp.set(cx - arm, cy + arm * 0.6f, cx + arm, cy + r);
+            c.drawRoundRect(tmp, corner, corner, fill);
+        }
+        if ((dirMask & 4) != 0) { // LEFT
+            tmp.set(cx - r, cy - arm, cx - arm * 0.6f, cy + arm);
+            c.drawRoundRect(tmp, corner, corner, fill);
+        }
+        if ((dirMask & 8) != 0) { // RIGHT
+            tmp.set(cx + arm * 0.6f, cy - arm, cx + r, cy + arm);
+            c.drawRoundRect(tmp, corner, corner, fill);
+        }
+
+        // Crisp hairline cross border
+        stroke.setStrokeWidth(Math.max(1.4f, r * (selectedForEdit ? 0.055f : 0.032f)));
+        stroke.setColor(selectedForEdit ? 0xFFFFD43B : withAlpha(0xFFFFFF, Math.round(0x4E * opacity)));
+        tmp.set(cx - arm, cy - r, cx + arm, cy + r);
+        c.drawRoundRect(tmp, corner, corner, stroke);
+        tmp.set(cx - r, cy - arm, cx + r, cy + arm);
+        c.drawRoundRect(tmp, corner, corner, stroke);
+
+        // Re-fill center hub cleanly so internal stroke lines disappear
+        fill.setColor(withAlpha(0x0E1218, Math.round(0xCC * opacity)));
+        c.drawRect(cx - arm + 2f, cy - arm + 2f, cx + arm - 2f, cy + arm - 2f, fill);
+
+        // 4 crisp directional triangles
+        float triOff = r * 0.68f;
+        float triSz = r * 0.14f;
+        drawTriangle(c, cx, cy - triOff, triSz, 0, (dirMask & 1) != 0, opacity);
+        drawTriangle(c, cx, cy + triOff, triSz, 1, (dirMask & 2) != 0, opacity);
+        drawTriangle(c, cx - triOff, cy, triSz, 2, (dirMask & 4) != 0, opacity);
+        drawTriangle(c, cx + triOff, cy, triSz, 3, (dirMask & 8) != 0, opacity);
+    }
+
+    private static void drawTriangle(Canvas c, float x, float y, float s, int dir, boolean active, float opacity) {
+        path.reset();
+        if (dir == 0) { // Up
+            path.moveTo(x, y - s);
+            path.lineTo(x - s * 0.85f, y + s * 0.7f);
+            path.lineTo(x + s * 0.85f, y + s * 0.7f);
+        } else if (dir == 1) { // Down
+            path.moveTo(x, y + s);
+            path.lineTo(x - s * 0.85f, y - s * 0.7f);
+            path.lineTo(x + s * 0.85f, y - s * 0.7f);
+        } else if (dir == 2) { // Left
+            path.moveTo(x - s, y);
+            path.lineTo(x + s * 0.7f, y - s * 0.85f);
+            path.lineTo(x + s * 0.7f, y + s * 0.85f);
+        } else { // Right
+            path.moveTo(x + s, y);
+            path.lineTo(x - s * 0.7f, y - s * 0.85f);
+            path.lineTo(x - s * 0.7f, y + s * 0.85f);
+        }
+        path.close();
+        fill.setColor(withAlpha(0xFFFFFF, Math.round((active ? 0xFF : 0xBB) * opacity)));
+        c.drawPath(path, fill);
+    }
+
+    /**
+     * Minimalist dark frosted analog stick matching reference UI (zero allocations per frame).
+     */
+    public static void drawMinimalStick(Canvas c, float cx, float cy, float wellR,
+                                        float tiltX, float tiltY, String badge, String hint,
+                                        boolean active, boolean selectedForEdit, float opacity) {
+        // Outer translucent socket ring
+        fill.setColor(withAlpha(0x0B0E14, Math.round((active ? 0xA8 : 0x7C) * opacity)));
+        c.drawCircle(cx, cy, wellR, fill);
+
+        // Subtle inner guide ring
+        stroke.setStrokeWidth(Math.max(1.2f, wellR * 0.025f));
+        stroke.setColor(withAlpha(0xFFFFFF, Math.round(0x20 * opacity)));
+        c.drawCircle(cx, cy, wellR * 0.66f, stroke);
+
+        // Crisp outer hairline ring
+        stroke.setStrokeWidth(Math.max(1.6f, wellR * (selectedForEdit ? 0.055f : 0.032f)));
+        stroke.setColor(selectedForEdit ? 0xFFFFD43B
+                : withAlpha(0xFFFFFF, Math.round((active ? 0xB8 : 0x52) * opacity)));
+        c.drawCircle(cx, cy, wellR, stroke);
+
+        // Minimalist thumb cap
+        float capR = wellR * 0.42f;
+        float capX = cx + tiltX * wellR * 0.52f;
+        float capY = cy + tiltY * wellR * 0.52f;
+
+        // Soft shadow ring
+        fill.setColor(withAlpha(0x000000, Math.round(0x70 * opacity)));
+        c.drawCircle(capX, capY + capR * 0.10f, capR * 1.05f, fill);
+
+        // Frosted dark cap
+        fill.setColor(withAlpha(active ? 0x2A3140 : 0x1A1F29, Math.round((active ? 0xEE : 0xCC) * opacity)));
+        c.drawCircle(capX, capY, capR, fill);
+
+        // Cap rim
+        stroke.setStrokeWidth(Math.max(1.5f, capR * 0.075f));
+        stroke.setColor(withAlpha(0xFFFFFF, Math.round((active ? 0xEE : 0x88) * opacity)));
+        c.drawCircle(capX, capY, capR, stroke);
+
+        // Center dot
+        fill.setColor(withAlpha(0xFFFFFF, Math.round((active ? 0xF0 : 0xAA) * opacity)));
+        c.drawCircle(capX, capY, capR * 0.24f, fill);
+
+        // Optional clean hint below stick (e.g. "(LS) Move" / "(RS) Camera")
+        if (hint != null && !hint.isEmpty() && badge != null) {
+            float hy = cy + wellR + wellR * 0.28f;
+            float br = wellR * 0.16f;
+            float bx = cx - wellR * 0.36f;
+
+            stroke.setStrokeWidth(Math.max(1.2f, br * 0.14f));
+            stroke.setColor(withAlpha(0xFFFFFF, Math.round(0x70 * opacity)));
+            c.drawCircle(bx, hy, br, stroke);
+
+            badgeText.setTextSize(br * 0.95f);
+            badgeText.setColor(withAlpha(0xFFFFFF, Math.round(0xCC * opacity)));
+            c.drawText(badge, bx, hy + br * 0.36f, badgeText);
+
+            text.setTypeface(Typeface.DEFAULT);
+            text.setTextAlign(Paint.Align.LEFT);
+            float hs = wellR * 0.21f;
+            text.setTextSize(hs);
+            text.setColor(withAlpha(0xCBD5E1, Math.round(0xB8 * opacity)));
+            c.drawText(hint, bx + br * 1.55f, hy + hs * 0.34f, text);
+            text.setTextAlign(Paint.Align.CENTER);
+        }
+    }
+
+    // ---- Minimalist Android View Drawables (Launcher, Merged Settings, HUD)
+
     public static GradientDrawable makeGlassPanel(float cornerPx, boolean accent) {
-        GradientDrawable gd = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                accent ? new int[] {0xE6FF4D3D, 0xE6A8111E}
-                       : new int[] {0xCC1B2232, 0xDD0D111A});
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(accent ? 0xFFF8FAFC : 0xE80D1117);
         gd.setCornerRadius(cornerPx);
-        gd.setStroke(Math.max(2, Math.round(cornerPx * 0.05f)), accent ? 0xCCFFB3AA : 0x66B8D4FF);
+        gd.setStroke(accent ? 0 : 2, accent ? Color.TRANSPARENT : 0x2EFFFFFF);
         return gd;
     }
 
     public static GradientDrawable makeGlassChip(float cornerPx, boolean selected) {
-        GradientDrawable gd = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                selected ? new int[] {0xCC3B82F6, 0xCC1D4ED8}
-                         : new int[] {0x88242E42, 0x99121826});
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(selected ? 0x28FFFFFF : 0x12FFFFFF);
         gd.setCornerRadius(cornerPx);
-        gd.setStroke(2, selected ? 0xEE93C5FD : 0x5588A8CC);
+        gd.setStroke(selected ? 2 : 1, selected ? 0xE6FFFFFF : 0x26FFFFFF);
+        return gd;
+    }
+
+    public static GradientDrawable makeTabPill(float cornerPx, boolean active) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(active ? 0xF2FFFFFF : 0x00000000);
+        gd.setCornerRadius(cornerPx);
+        if (!active) gd.setStroke(1, 0x24FFFFFF);
+        return gd;
+    }
+
+    public static GradientDrawable makeCoverFrame(float cornerPx, boolean focused) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(0xFF141821);
+        gd.setCornerRadius(cornerPx);
+        gd.setStroke(focused ? 5 : 2, focused ? 0xFFFFFFFF : 0x33FFFFFF);
+        return gd;
+    }
+
+    public static GradientDrawable makeBadgeChip(float cornerPx) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(0xE8FFFFFF);
+        gd.setCornerRadius(cornerPx);
         return gd;
     }
 }

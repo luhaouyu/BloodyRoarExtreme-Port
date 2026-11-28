@@ -29,8 +29,9 @@ FILE* g_latest_file = nullptr;
 FILE* g_archive_file = nullptr;
 fs::path g_project_dir;
 std::string g_latest_path;
-std::atomic<bool> g_verbose{true};
+std::atomic<bool> g_verbose{false};
 auto g_boot_time = std::chrono::steady_clock::now();
+auto g_last_flush = std::chrono::steady_clock::now();
 
 constexpr int kMaxArchives = 20;
 
@@ -144,9 +145,15 @@ void Write(Level lv, const char* fmt, ...) {
     n = std::min(n, static_cast<int>(sizeof(line)) - 1);
 
     std::lock_guard<std::mutex> lk(g_log_mutex);
+    auto now_flush = std::chrono::steady_clock::now();
+    bool should_flush = (lv >= Level::Warn || lv == Level::Report ||
+                         std::chrono::duration_cast<std::chrono::milliseconds>(now_flush - g_last_flush).count() >= 500);
     if (g_latest_file) {
         std::fwrite(line, 1, static_cast<size_t>(n), g_latest_file);
-        std::fflush(g_latest_file);
+        if (should_flush) {
+            std::fflush(g_latest_file);
+            g_last_flush = now_flush;
+        }
     }
     if (g_archive_file) {
         std::fwrite(line, 1, static_cast<size_t>(n), g_archive_file);

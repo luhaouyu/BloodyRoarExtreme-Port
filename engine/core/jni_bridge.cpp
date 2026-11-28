@@ -140,15 +140,16 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeApplyConfig(
 }
 
 JNIEXPORT jfloatArray JNICALL Java_com_brextreme_port_NativeEngine_nativeGetTelemetry(JNIEnv* env, jclass) {
-    jfloatArray arr = env->NewFloatArray(3);
+    jfloatArray arr = env->NewFloatArray(4);
     if (!arr) return nullptr;
     const auto& tel = br::config::Telemetry();
-    jfloat vals[3] = {
+    jfloat vals[4] = {
         tel.fps.load(std::memory_order_relaxed),
         tel.frame_ms.load(std::memory_order_relaxed),
         static_cast<jfloat>(tel.frames_presented.load(std::memory_order_relaxed)),
+        tel.sim_fps.load(std::memory_order_relaxed),
     };
-    env->SetFloatArrayRegion(arr, 0, 3, vals);
+    env->SetFloatArrayRegion(arr, 0, 4, vals);
     return arr;
 }
 

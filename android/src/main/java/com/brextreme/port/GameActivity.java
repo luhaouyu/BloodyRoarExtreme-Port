@@ -26,10 +26,10 @@ import java.util.Locale;
 
 /**
  * SDL3 Vulkan GameActivity hosting:
- *  - libbrextreme.so (statically recompiled Bloody Roar: Extreme XDK 5233)
- *  - LiquidGlassPadView (Liquid Glass buttons + realistic 3D console thumbstick + Layout Editor)
- *  - ConsoleOverlayMenu (center arcade/console modal navigable via Touch & physical Gamepad)
- *  - Floating Liquid Glass FPS / Frame-Time HUD pill
+ *  - libbrextreme.so (Native ARM64 statically recompiled Bloody Roar: Extreme on Vulkan 1.1+)
+ *  - Minimalist dark frosted-glass virtual gamepad overlay + Layout Editor
+ *  - Minimalist Console Settings Modal (Touch + Physical Gamepad)
+ *  - Compact FPS & Speed % HUD pill
  */
 public class GameActivity extends SDLActivity {
     private ParcelFileDescriptor safIsoFd;
@@ -90,7 +90,7 @@ public class GameActivity extends SDLActivity {
     }
 
     private void buildOverlays() {
-        // 1. Liquid Glass Virtual Pad + 3D Analog Stick
+        // 1. Minimalist Virtual Pad + Layout Editor
         padView = new LiquidGlassPadView(this, settings, new LiquidGlassPadView.HostCallbacks() {
             @Override
             public void onOpenMenu() {
@@ -100,58 +100,58 @@ public class GameActivity extends SDLActivity {
             @Override
             public void onEditModeChanged(boolean editing, String selectedLabel) {
                 editToolbar.setVisibility(editing ? View.VISIBLE : View.GONE);
-                editLabelView.setText(selectedLabel == null ? "Drag any button or 3D stick" : "Selected: " + selectedLabel);
+                editLabelView.setText(selectedLabel == null ? "Drag any control" : "Selected: " + selectedLabel);
             }
         });
         addContentView(padView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 2. Compact Liquid Glass FPS HUD pill (top-left)
+        // 2. Compact Minimalist FPS & Game Speed HUD pill (top-center or top-left)
         fpsHudPill = new TextView(this);
-        fpsHudPill.setText("60.0 FPS  \u2022  16.6 ms");
-        fpsHudPill.setTextSize(11);
+        fpsHudPill.setText("60 FPS \u00B7 100%");
+        fpsHudPill.setTextSize(10);
         fpsHudPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        fpsHudPill.setTextColor(0xFFDBEAFE);
-        fpsHudPill.setPadding(dp(12), dp(5), dp(12), dp(5));
-        fpsHudPill.setBackground(LiquidGlassTheme.makeGlassChip(dp(14), false));
+        fpsHudPill.setTextColor(0xE6F8FAFC);
+        fpsHudPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        fpsHudPill.setBackground(LiquidGlassTheme.makeGlassPanel(dp(12), false));
         fpsHudPill.setVisibility(settings.showFpsHud ? View.VISIBLE : View.GONE);
         FrameLayout.LayoutParams hudLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
-        hudLp.leftMargin = dp(16);
-        hudLp.topMargin = dp(12);
+        hudLp.leftMargin = dp(14);
+        hudLp.topMargin = dp(10);
         addContentView(fpsHudPill, hudLp);
 
-        // 3. Layout Editor Floating Liquid Glass Toolbar (top-center)
+        // 3. Layout Editor Minimalist Floating Toolbar (top-center)
         editToolbar = new LinearLayout(this);
         editToolbar.setOrientation(LinearLayout.HORIZONTAL);
         editToolbar.setGravity(Gravity.CENTER_VERTICAL);
-        editToolbar.setPadding(dp(12), dp(8), dp(12), dp(8));
-        editToolbar.setBackground(LiquidGlassTheme.makeGlassPanel(dp(18), false));
+        editToolbar.setPadding(dp(12), dp(7), dp(12), dp(7));
+        editToolbar.setBackground(LiquidGlassTheme.makeGlassPanel(dp(16), false));
         editToolbar.setVisibility(View.GONE);
 
         editLabelView = new TextView(this);
-        editLabelView.setText("Drag any button or 3D stick");
-        editLabelView.setTextSize(12);
+        editLabelView.setText("Drag any control");
+        editLabelView.setTextSize(11);
         editLabelView.setTypeface(Typeface.DEFAULT_BOLD);
         editLabelView.setTextColor(Color.WHITE);
         editLabelView.setPadding(dp(6), 0, dp(10), 0);
         editToolbar.addView(editLabelView);
 
-        editToolbar.addView(makeToolChip("SIZE -", v -> padView.adjustSelectedScale(-0.008f)));
-        editToolbar.addView(makeToolChip("SIZE +", v -> padView.adjustSelectedScale(0.008f)));
-        editToolbar.addView(makeToolChip("RESET", v -> padView.resetDefaultLayout()));
-        editToolbar.addView(makeToolChip("SAVE & DONE", v -> {
+        editToolbar.addView(makeToolChip("SIZE -", false, v -> padView.adjustSelectedScale(-0.008f)));
+        editToolbar.addView(makeToolChip("SIZE +", false, v -> padView.adjustSelectedScale(0.008f)));
+        editToolbar.addView(makeToolChip("RESET", false, v -> padView.resetDefaultLayout()));
+        editToolbar.addView(makeToolChip("DONE", true, v -> {
             padView.setEditMode(false);
             NativeEngine.nativeSetOverlayOpen(false);
         }));
 
         FrameLayout.LayoutParams editLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        editLp.topMargin = dp(14);
+        editLp.topMargin = dp(12);
         addContentView(editToolbar, editLp);
 
-        // 4. Center Arcade / Console Overlay Menu
-        overlayMenu = new ConsoleOverlayMenu(this, settings, true, new ConsoleOverlayMenu.Callbacks() {
+        // 4. Minimalist Center Overlay Menu
+        overlayMenu = new ConsoleOverlayMenu(this, settings, true, false, new ConsoleOverlayMenu.Callbacks() {
             @Override
             public void onSettingsChanged(SettingsStore updated) {
                 settings = updated;
@@ -181,14 +181,15 @@ public class GameActivity extends SDLActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    private TextView makeToolChip(String label, View.OnClickListener listener) {
+    private TextView makeToolChip(String label, boolean primary, View.OnClickListener listener) {
         TextView tv = new TextView(this);
         tv.setText(label);
         tv.setTextSize(11);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextColor(Color.WHITE);
-        tv.setPadding(dp(10), dp(6), dp(10), dp(6));
-        tv.setBackground(LiquidGlassTheme.makeGlassChip(dp(12), "SAVE & DONE".equals(label)));
+        tv.setTextColor(primary ? 0xFF0D1117 : Color.WHITE);
+        tv.setPadding(dp(10), dp(5), dp(10), dp(5));
+        tv.setBackground(primary ? LiquidGlassTheme.makeGlassPanel(dp(10), true)
+                                 : LiquidGlassTheme.makeGlassChip(dp(10), false));
         tv.setOnClickListener(listener);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -239,8 +240,11 @@ public class GameActivity extends SDLActivity {
                 if (settings.showFpsHud && fpsHudPill.getVisibility() == View.VISIBLE) {
                     try {
                         float[] t = NativeEngine.nativeGetTelemetry();
-                        if (t != null && t.length >= 2) {
-                            fpsHudPill.setText(String.format(Locale.US, "%.1f FPS  \u2022  %.1f ms", t[0], t[1]));
+                        if (t != null && t.length >= 4) {
+                            int speedPct = Math.round(t[3] * (100f / 60f));
+                            fpsHudPill.setText(String.format(Locale.US, "%.0f FPS \u00B7 %d%%", t[0], speedPct));
+                        } else if (t != null && t.length >= 2) {
+                            fpsHudPill.setText(String.format(Locale.US, "%.0f FPS \u00B7 %.1f ms", t[0], t[1]));
                         }
                     } catch (UnsatisfiedLinkError ignored) {
                     }

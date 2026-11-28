@@ -2,10 +2,7 @@ package com.brextreme.port;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
 import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
@@ -20,11 +17,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Full-screen virtual gamepad overlay:
- *  - EVERY button rendered as Liquid Glass (A/B/X/Y, Obsidian Dark Liquid Glass Black/D-Pad/LT/RT/Start/Back/Menu,
- *    Frosted Pearl White, and Fighting Macros).
- *  - Left Analog Stick rendered as a realistic 3D physical console thumbstick (NOT liquid glass).
- *  - Includes an interactive drag-and-drop + resize Layout Editor saved to /storage/emulated/0/Project/config/layout.json.
+ * Minimalist dark frosted-glass virtual gamepad overlay matching reference UI:
+ *  - Left & right stacked shoulder pills ([LT] Guard, [LB] Beast, [RT] Attack, [RB] Special)
+ *  - Minimalist analog stick (LS Move) + unified cross D-Pad side-by-side
+ *  - Minimalist bottom-center split capsule ([Menu | Start])
+ *  - Clean circular face button diamond (Y / X / B / A) with optional subtle action labels
+ *  - Optional Right Stick (RS Camera) & Fighting Macros
+ *  - Built-in drag & resize Layout Editor persisted to /storage/emulated/0/Project/config/layout.json
  */
 public class LiquidGlassPadView extends View {
     // Xbox bitmasks matching sdk/runtime/core/input.h
@@ -52,59 +51,67 @@ public class LiquidGlassPadView extends View {
 
     private static final class Control {
         final String id;
-        final String label;
+        final String badge;     // For shoulder pills: "LT","LB","RT","RB"; for circles: "A","B","X","Y"
+        final String hint;      // Subtle action label: "Guard", "Beast", "Punch", "Kick", etc.
+        final int hintSide;     // -1 left, 0 top, 1 right (for circle face buttons)
         final int btnMask;
         final int analogMask;
-        final int tintRgb;
-        final boolean darkGlass;
-        final boolean widePill;
-        final boolean isMenuButton;
+        final boolean shoulderPill;
         final boolean isBlackWhite;
         final boolean isMacro;
         final float defX, defY, defR;
         float fx, fy, fr;
         int pointerId = -1;
 
-        Control(String id, String label, int btnMask, int analogMask,
-                float fx, float fy, float fr, int tintRgb,
-                boolean darkGlass, boolean widePill, boolean isMenuButton,
-                boolean isBlackWhite, boolean isMacro) {
+        Control(String id, String badge, String hint, int hintSide,
+                int btnMask, int analogMask,
+                float fx, float fy, float fr,
+                boolean shoulderPill, boolean isBlackWhite, boolean isMacro) {
             this.id = id;
-            this.label = label;
+            this.badge = badge;
+            this.hint = hint;
+            this.hintSide = hintSide;
             this.btnMask = btnMask;
             this.analogMask = analogMask;
             this.defX = this.fx = fx;
             this.defY = this.fy = fy;
             this.defR = this.fr = fr;
-            this.tintRgb = tintRgb;
-            this.darkGlass = darkGlass;
-            this.widePill = widePill;
-            this.isMenuButton = isMenuButton;
+            this.shoulderPill = shoulderPill;
             this.isBlackWhite = isBlackWhite;
             this.isMacro = isMacro;
         }
     }
 
     private final List<Control> controls = new ArrayList<>();
-    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
 
     private SettingsStore settings;
-    private HostCallbacks callbacks;
+    private final HostCallbacks callbacks;
 
-    // Realistic 3D Analog Stick state
-    private float stickDefX = 0.14f, stickDefY = 0.72f, stickDefR = 0.155f;
+    // Left Analog Stick (LS)
+    private float stickDefX = 0.105f, stickDefY = 0.74f, stickDefR = 0.138f;
     private float stickFx = stickDefX, stickFy = stickDefY, stickFr = stickDefR;
     private int stickPointer = -1;
     private float stickWellX = -1, stickWellY = -1;
     private float stickTiltX = 0f, stickTiltY = 0f;
 
-    // 8-Way Liquid Glass D-Pad cluster state
-    private float dpadDefX = 0.14f, dpadDefY = 0.36f, dpadDefR = 0.135f;
+    // Optional Right Analog Stick (RS)
+    private float rstickDefX = 0.735f, rstickDefY = 0.76f, rstickDefR = 0.122f;
+    private float rstickFx = rstickDefX, rstickFy = rstickDefY, rstickFr = rstickDefR;
+    private int rstickPointer = -1;
+    private float rstickTiltX = 0f, rstickTiltY = 0f;
+
+    // Unified Minimalist Cross D-Pad (beside LS, matching reference UI)
+    private float dpadDefX = 0.255f, dpadDefY = 0.75f, dpadDefR = 0.115f;
     private float dpadFx = dpadDefX, dpadFy = dpadDefY, dpadFr = dpadDefR;
     private int dpadPointer = -1;
     private int dpadDirMask = 0;
+
+    // Bottom-center split capsule: [ ≡ Menu | ▸ Start ]
+    private float barDefX = 0.50f, barDefY = 0.91f, barDefR = 0.044f;
+    private float barFx = barDefX, barFy = barDefY, barFr = barDefR;
+    private int menuHalfPointer = -1;
+    private int startHalfPointer = -1;
 
     // Layout editor state
     private boolean editMode = false;
@@ -112,7 +119,7 @@ public class LiquidGlassPadView extends View {
     private int dragPointer = -1;
     private float dragOffX = 0f, dragOffY = 0f;
 
-    private int lastButtons = -1, lastAnalog = -1, lastLx = 0, lastLy = 0;
+    private int lastButtons = -1, lastAnalog = -1, lastLx = 0, lastLy = 0, lastRx = 0, lastRy = 0;
 
     public LiquidGlassPadView(Context ctx, SettingsStore settings, HostCallbacks callbacks) {
         super(ctx);
@@ -120,43 +127,40 @@ public class LiquidGlassPadView extends View {
         this.callbacks = callbacks;
         setLayerType(LAYER_TYPE_HARDWARE, null);
 
-        textPaint.setTextAlign(Paint.Align.CENTER);
-        textPaint.setTypeface(Typeface.DEFAULT_BOLD);
-        textPaint.setColor(0xF5FFFFFF);
-        textPaint.setShadowLayer(4f, 0f, 2f, 0xAA000000);
-
-        subPaint.setTextAlign(Paint.Align.CENTER);
-        subPaint.setTypeface(Typeface.DEFAULT_BOLD);
-        subPaint.setColor(0xCCDBEAFE);
-
         buildDefaultControls();
         loadLayout();
     }
 
     private void buildDefaultControls() {
         controls.clear();
-        // Fighting face diamond (Bloody Roar Extreme: X=Punch, Y=Kick, B=Beast, A=Guard)
-        controls.add(new Control("A", "A", 0, AN_A, 0.875f, 0.81f, 0.082f, 0xFF34D399, false, false, false, false, false));
-        controls.add(new Control("B", "B", 0, AN_B, 0.945f, 0.65f, 0.082f, 0xFFF43F5E, false, false, false, false, false));
-        controls.add(new Control("X", "X", 0, AN_X, 0.805f, 0.64f, 0.082f, 0xFF3B82F6, false, false, false, false, false));
-        controls.add(new Control("Y", "Y", 0, AN_Y, 0.875f, 0.48f, 0.082f, 0xFFFACC15, false, false, false, false, false));
 
-        // Black & White buttons — BOTH in Liquid Glass (Black = Obsidian Dark Liquid Glass!)
-        controls.add(new Control("BLK", "BLK", 0, AN_BLACK, 0.72f, 0.84f, 0.062f, 0xFF181E2B, true, false, false, true, false));
-        controls.add(new Control("WHT", "WHT", 0, AN_WHITE, 0.72f, 0.67f, 0.062f, 0xFFE2E8F0, false, false, false, true, false));
+        // Top-Left Shoulder Pills (stacked cleanly like reference UI)
+        controls.add(new Control("LT", "LT", "Guard", 0, 0, AN_LT,
+                0.105f, 0.245f, 0.045f, true, false, false));
+        controls.add(new Control("LB", "LB", "Beast", 0, 0, AN_WHITE,
+                0.105f, 0.355f, 0.045f, true, true, false));
 
-        // Fighting Macros (Bloody Roar Extreme quick combos)
-        controls.add(new Control("MACRO_B", "BEAST+", 0, AN_B | AN_X, 0.935f, 0.31f, 0.060f, 0xFFEC4899, false, true, false, false, true));
-        controls.add(new Control("MACRO_T", "THROW", 0, AN_A | AN_X, 0.82f, 0.31f, 0.060f, 0xFF8B5CF6, false, true, false, false, true));
+        // Top-Right Shoulder Pills (stacked cleanly like reference UI)
+        controls.add(new Control("RT", "RT", "Attack", 0, 0, AN_RT,
+                0.895f, 0.245f, 0.045f, true, false, false));
+        controls.add(new Control("RB", "RB", "Special", 0, 0, AN_BLACK,
+                0.895f, 0.355f, 0.045f, true, true, false));
 
-        // Shoulders & Triggers — Obsidian Dark Liquid Glass pills
-        controls.add(new Control("LT", "LT", 0, AN_LT, 0.095f, 0.11f, 0.066f, 0xFF1A202E, true, true, false, false, false));
-        controls.add(new Control("RT", "RT", 0, AN_RT, 0.905f, 0.11f, 0.066f, 0xFF1A202E, true, true, false, false, false));
+        // Bottom-Right Face Diamond (Bloody Roar Extreme: X=Punch, Y=Kick, B=Beast, A=Guard)
+        controls.add(new Control("Y", "Y", "Kick", 1, 0, AN_Y,
+                0.870f, 0.545f, 0.064f, false, false, false));
+        controls.add(new Control("X", "X", "Punch", -1, 0, AN_X,
+                0.815f, 0.665f, 0.064f, false, false, false));
+        controls.add(new Control("B", "B", "Beast", 1, 0, AN_B,
+                0.925f, 0.665f, 0.064f, false, false, false));
+        controls.add(new Control("A", "A", "Guard", 1, 0, AN_A,
+                0.870f, 0.785f, 0.064f, false, false, false));
 
-        // System capsules — Obsidian Dark Liquid Glass
-        controls.add(new Control("BACK", "BACK", BTN_BACK, 0, 0.40f, 0.91f, 0.052f, 0xFF161B26, true, true, false, false, false));
-        controls.add(new Control("START", "START", BTN_START, 0, 0.60f, 0.91f, 0.052f, 0xFF161B26, true, true, false, false, false));
-        controls.add(new Control("MENU", "MENU", 0, 0, 0.50f, 0.09f, 0.052f, 0xFF161B26, true, true, true, false, false));
+        // Optional Fighting Macros (hidden by default for pure minimalist look)
+        controls.add(new Control("MACRO_B", "B+", "Beast+", 0, 0, AN_B | AN_X,
+                0.765f, 0.455f, 0.042f, true, false, true));
+        controls.add(new Control("MACRO_T", "TH", "Throw", 0, 0, AN_A | AN_X,
+                0.765f, 0.555f, 0.042f, true, false, true));
     }
 
     public void applySettings(SettingsStore s) {
@@ -183,13 +187,17 @@ public class LiquidGlassPadView extends View {
     public void adjustSelectedScale(float delta) {
         if (!editMode || selectedId == null) return;
         if ("STICK".equals(selectedId)) {
-            stickFr = clamp(stickFr + delta, 0.09f, 0.24f);
+            stickFr = clamp(stickFr + delta, 0.08f, 0.22f);
+        } else if ("RSTICK".equals(selectedId)) {
+            rstickFr = clamp(rstickFr + delta, 0.08f, 0.20f);
         } else if ("DPAD".equals(selectedId)) {
-            dpadFr = clamp(dpadFr + delta, 0.08f, 0.22f);
+            dpadFr = clamp(dpadFr + delta, 0.07f, 0.20f);
+        } else if ("BAR".equals(selectedId)) {
+            barFr = clamp(barFr + delta, 0.030f, 0.080f);
         } else {
             for (Control k : controls) {
                 if (k.id.equals(selectedId)) {
-                    k.fr = clamp(k.fr + delta, 0.038f, 0.14f);
+                    k.fr = clamp(k.fr + delta, 0.032f, 0.12f);
                     break;
                 }
             }
@@ -198,16 +206,12 @@ public class LiquidGlassPadView extends View {
     }
 
     public void resetDefaultLayout() {
-        stickFx = stickDefX;
-        stickFy = stickDefY;
-        stickFr = stickDefR;
-        dpadFx = dpadDefX;
-        dpadFy = dpadDefY;
-        dpadFr = dpadDefR;
+        stickFx = stickDefX; stickFy = stickDefY; stickFr = stickDefR;
+        rstickFx = rstickDefX; rstickFy = rstickDefY; rstickFr = rstickDefR;
+        dpadFx = dpadDefX; dpadFy = dpadDefY; dpadFr = dpadDefR;
+        barFx = barDefX; barFy = barDefY; barFr = barDefR;
         for (Control k : controls) {
-            k.fx = k.defX;
-            k.fy = k.defY;
-            k.fr = k.defR;
+            k.fx = k.defX; k.fy = k.defY; k.fr = k.defR;
         }
         saveLayout();
         invalidate();
@@ -225,6 +229,27 @@ public class LiquidGlassPadView extends View {
 
     private boolean showDpad() {
         return settings.stickMode == 0 || settings.stickMode == 2;
+    }
+
+    // -------------------------------------------------------- Geometry helpers
+
+    private void getControlBounds(Control k, RectF out) {
+        float cx = k.fx * getWidth(), cy = k.fy * getHeight();
+        float r = k.fr * getHeight();
+        if (k.shoulderPill) {
+            float halfH = r * 0.86f;
+            float halfW = r * (settings.showButtonHints ? 2.55f : 1.45f);
+            out.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
+        } else {
+            out.set(cx - r, cy - r, cx + r, cy + r);
+        }
+    }
+
+    private void getBarBounds(RectF out) {
+        float cx = barFx * getWidth(), cy = barFy * getHeight();
+        float h = barFr * getHeight() * 1.75f;
+        float w = h * 5.2f;
+        out.set(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f);
     }
 
     // -------------------------------------------------------- Touch handling
@@ -292,12 +317,17 @@ public class LiquidGlassPadView extends View {
     }
 
     private String hitAnyForEdit(float x, float y) {
+        getBarBounds(rect);
+        if (rect.contains(x, y)) return "BAR";
         for (Control k : controls) {
             if (!isControlVisible(k)) continue;
             if (hitControl(k, x, y)) return k.id;
         }
         if (showStick() && Math.hypot(x - stickFx * getWidth(), y - stickFy * getHeight()) <= stickFr * getHeight() * 1.15f) {
             return "STICK";
+        }
+        if (settings.showRightStick && Math.hypot(x - rstickFx * getWidth(), y - rstickFy * getHeight()) <= rstickFr * getHeight() * 1.15f) {
+            return "RSTICK";
         }
         if (showDpad() && Math.hypot(x - dpadFx * getWidth(), y - dpadFy * getHeight()) <= dpadFr * getHeight() * 1.15f) {
             return "DPAD";
@@ -307,40 +337,57 @@ public class LiquidGlassPadView extends View {
 
     private float getControlX(String id) {
         if ("STICK".equals(id)) return stickFx;
+        if ("RSTICK".equals(id)) return rstickFx;
         if ("DPAD".equals(id)) return dpadFx;
+        if ("BAR".equals(id)) return barFx;
         for (Control k : controls) if (k.id.equals(id)) return k.fx;
         return 0.5f;
     }
 
     private float getControlY(String id) {
         if ("STICK".equals(id)) return stickFy;
+        if ("RSTICK".equals(id)) return rstickFy;
         if ("DPAD".equals(id)) return dpadFy;
+        if ("BAR".equals(id)) return barFy;
         for (Control k : controls) if (k.id.equals(id)) return k.fy;
         return 0.5f;
     }
 
     private void setControlPos(String id, float fx, float fy) {
         if ("STICK".equals(id)) { stickFx = fx; stickFy = fy; return; }
+        if ("RSTICK".equals(id)) { rstickFx = fx; rstickFy = fy; return; }
         if ("DPAD".equals(id)) { dpadFx = fx; dpadFy = fy; return; }
+        if ("BAR".equals(id)) { barFx = fx; barFy = fy; return; }
         for (Control k : controls) {
             if (k.id.equals(id)) { k.fx = fx; k.fy = fy; return; }
         }
     }
 
     private void onDown(int pid, float x, float y) {
+        // Bottom-center split capsule: [ ≡ Menu | ▸ Start ]
+        getBarBounds(rect);
+        if (x >= rect.left - 12 && x <= rect.right + 12 && y >= rect.top - 12 && y <= rect.bottom + 12) {
+            if (settings.hapticTouch) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            if (x < rect.centerX()) {
+                menuHalfPointer = pid;
+                if (callbacks != null) callbacks.onOpenMenu();
+            } else {
+                startHalfPointer = pid;
+            }
+            return;
+        }
+
+        // Face & shoulder controls
         for (Control k : controls) {
             if (!isControlVisible(k)) continue;
             if (k.pointerId == -1 && hitControl(k, x, y)) {
-                if (k.isMenuButton) {
-                    if (settings.hapticTouch) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                    if (callbacks != null) callbacks.onOpenMenu();
-                    return;
-                }
                 k.pointerId = pid;
                 if (settings.hapticTouch) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 return;
             }
         }
+
+        // D-Pad
         if (showDpad() && dpadPointer == -1) {
             float dx = x - dpadFx * getWidth(), dy = y - dpadFy * getHeight();
             if (Math.hypot(dx, dy) <= dpadFr * getHeight() * 1.25f) {
@@ -350,10 +397,23 @@ public class LiquidGlassPadView extends View {
                 return;
             }
         }
+
+        // Optional Right Stick
+        if (settings.showRightStick && rstickPointer == -1) {
+            float rx = rstickFx * getWidth(), ry = rstickFy * getHeight();
+            float r = rstickFr * getHeight();
+            if (Math.hypot(x - rx, y - ry) <= r * 1.25f) {
+                rstickPointer = pid;
+                updateRightStickTilt(x, y);
+                return;
+            }
+        }
+
+        // Left Stick
         if (showStick() && stickPointer == -1) {
             float sx = stickFx * getWidth(), sy = stickFy * getHeight();
             float r = stickFr * getHeight();
-            boolean inZone = settings.floatingStick ? (x < getWidth() * 0.45f)
+            boolean inZone = settings.floatingStick ? (x < getWidth() * 0.42f)
                                                     : (Math.hypot(x - sx, y - sy) <= r * 1.35f);
             if (inZone) {
                 stickPointer = pid;
@@ -367,12 +427,16 @@ public class LiquidGlassPadView extends View {
     private void onMove(int pid, float x, float y) {
         if (pid == stickPointer) {
             updateStickTilt(x, y);
+        } else if (pid == rstickPointer) {
+            updateRightStickTilt(x, y);
         } else if (pid == dpadPointer) {
             updateDpadMask(x - dpadFx * getWidth(), y - dpadFy * getHeight());
         }
     }
 
     private void onUp(int pid) {
+        if (pid == menuHalfPointer) menuHalfPointer = -1;
+        if (pid == startHalfPointer) startHalfPointer = -1;
         for (Control k : controls) {
             if (k.pointerId == pid) k.pointerId = -1;
         }
@@ -381,6 +445,10 @@ public class LiquidGlassPadView extends View {
             stickTiltX = stickTiltY = 0f;
             stickWellX = stickWellY = -1f;
         }
+        if (pid == rstickPointer) {
+            rstickPointer = -1;
+            rstickTiltX = rstickTiltY = 0f;
+        }
         if (pid == dpadPointer) {
             dpadPointer = -1;
             dpadDirMask = 0;
@@ -388,10 +456,14 @@ public class LiquidGlassPadView extends View {
     }
 
     public void releaseAllInputs() {
+        menuHalfPointer = -1;
+        startHalfPointer = -1;
         for (Control k : controls) k.pointerId = -1;
         stickPointer = -1;
         stickTiltX = stickTiltY = 0f;
         stickWellX = stickWellY = -1f;
+        rstickPointer = -1;
+        rstickTiltX = rstickTiltY = 0f;
         dpadPointer = -1;
         dpadDirMask = 0;
         pushToNative();
@@ -407,13 +479,23 @@ public class LiquidGlassPadView extends View {
         stickTiltY = dy;
     }
 
+    private void updateRightStickTilt(float x, float y) {
+        float r = Math.max(1f, rstickFr * getHeight());
+        float dx = (x - rstickFx * getWidth()) / r;
+        float dy = (y - rstickFy * getHeight()) / r;
+        float len = (float) Math.hypot(dx, dy);
+        if (len > 1f) { dx /= len; dy /= len; }
+        rstickTiltX = dx;
+        rstickTiltY = dy;
+    }
+
     private void updateDpadMask(float dx, float dy) {
         float r = dpadFr * getHeight();
         if (Math.hypot(dx, dy) < r * 0.18f) {
             dpadDirMask = 0;
             return;
         }
-        double angle = Math.toDegrees(Math.atan2(dy, dx)); // -180..180, 0=right, -90=up
+        double angle = Math.toDegrees(Math.atan2(dy, dx));
         int m = 0;
         if (angle > -67.5 && angle < 67.5) m |= DPAD_RIGHT;
         if (angle > 112.5 || angle < -112.5) m |= DPAD_LEFT;
@@ -423,17 +505,18 @@ public class LiquidGlassPadView extends View {
     }
 
     private boolean hitControl(Control k, float x, float y) {
-        float cx = k.fx * getWidth(), cy = k.fy * getHeight();
-        float r = k.fr * getHeight();
-        float rx = k.widePill ? r * 1.48f : r;
-        float ry = k.widePill ? r * 0.85f : r;
-        float nx = (x - cx) / (rx * 1.22f);
-        float ny = (y - cy) / (ry * 1.22f);
-        return nx * nx + ny * ny <= 1.0f;
+        getControlBounds(k, rect);
+        if (k.shoulderPill) {
+            float pad = rect.height() * 0.25f;
+            return x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad;
+        }
+        float cx = rect.centerX(), cy = rect.centerY(), r = rect.width() * 0.5f * 1.24f;
+        float dx = x - cx, dy = y - cy;
+        return dx * dx + dy * dy <= r * r;
     }
 
     private void pushToNative() {
-        int buttons = dpadDirMask;
+        int buttons = dpadDirMask | (startHalfPointer != -1 ? BTN_START : 0);
         int analog = 0;
         for (Control k : controls) {
             if (k.pointerId != -1) {
@@ -441,104 +524,85 @@ public class LiquidGlassPadView extends View {
                 analog |= k.analogMask;
             }
         }
-        int lx = 0, ly = 0;
+        int lx = 0, ly = 0, rx = 0, ry = 0;
         float mag = (float) Math.hypot(stickTiltX, stickTiltY);
         if (mag > 0.10f) {
             float scale = (mag - 0.10f) / 0.90f / mag;
             lx = Math.round(stickTiltX * scale * STICK_MAX);
             ly = Math.round(-stickTiltY * scale * STICK_MAX);
         }
-        if (buttons == lastButtons && analog == lastAnalog && lx == lastLx && ly == lastLy) return;
+        float rmag = (float) Math.hypot(rstickTiltX, rstickTiltY);
+        if (rmag > 0.10f) {
+            float scale = (rmag - 0.10f) / 0.90f / rmag;
+            rx = Math.round(rstickTiltX * scale * STICK_MAX);
+            ry = Math.round(-rstickTiltY * scale * STICK_MAX);
+        }
+        if (buttons == lastButtons && analog == lastAnalog && lx == lastLx && ly == lastLy && rx == lastRx && ry == lastRy) {
+            return;
+        }
         lastButtons = buttons;
         lastAnalog = analog;
-        lastLx = lx;
-        lastLy = ly;
+        lastLx = lx; lastLy = ly;
+        lastRx = rx; lastRy = ry;
         try {
-            NativeEngine.nativeSetTouchPad(buttons, analog, lx, ly, 0, 0);
+            NativeEngine.nativeSetTouchPad(buttons, analog, lx, ly, rx, ry);
         } catch (UnsatisfiedLinkError ignored) {
         }
     }
 
-    // -------------------------------------------------------- Rendering
+    // -------------------------------------------------------- Minimalist Rendering (0 allocs/frame)
 
     @Override
     protected void onDraw(Canvas c) {
         float opacity = clamp(settings.buttonOpacity / 100f, 0.25f, 1.0f);
         float w = getWidth(), h = getHeight();
 
-        // 1. Realistic 3D Console Thumbstick (NOT liquid glass!)
+        // 1. Minimalist Left Analog Stick (LS Move)
         if (showStick()) {
             boolean active = stickPointer != -1;
             float cx = active ? stickWellX : stickFx * w;
             float cy = active ? stickWellY : stickFy * h;
             float r = stickFr * h;
-            LiquidGlassTheme.drawRealistic3DStick(c, cx, cy, r, stickTiltX, stickTiltY, active,
-                    editMode && "STICK".equals(selectedId), opacity);
+            LiquidGlassTheme.drawMinimalStick(c, cx, cy, r, stickTiltX, stickTiltY,
+                    "LS", settings.showButtonHints ? "Move" : null,
+                    active, editMode && "STICK".equals(selectedId), opacity);
         }
 
-        // 2. 8-Way Liquid Glass D-Pad (Obsidian Dark Liquid Glass)
+        // 2. Unified Minimalist Cross D-Pad
         if (showDpad()) {
-            drawLiquidDpad(c, dpadFx * w, dpadFy * h, dpadFr * h, opacity);
+            LiquidGlassTheme.drawMinimalDpad(c, dpadFx * w, dpadFy * h, dpadFr * h, dpadDirMask,
+                    editMode && "DPAD".equals(selectedId), opacity);
         }
 
-        // 3. All Liquid Glass buttons (A/B/X/Y, Black/White, Macros, LT/RT, Start/Back/Menu)
+        // 3. Optional Minimalist Right Stick (RS Camera)
+        if (settings.showRightStick) {
+            LiquidGlassTheme.drawMinimalStick(c, rstickFx * w, rstickFy * h, rstickFr * h,
+                    rstickTiltX, rstickTiltY, "RS", settings.showButtonHints ? "Camera" : null,
+                    rstickPointer != -1, editMode && "RSTICK".equals(selectedId), opacity);
+        }
+
+        // 4. Bottom-center minimalist split bar: [ ≡ Menu | ▸ Start ]
+        getBarBounds(rect);
+        LiquidGlassTheme.drawMinimalSplitPill(c, rect, "\u2630  Menu", "\u25B8  Start",
+                menuHalfPointer != -1, startHalfPointer != -1,
+                editMode && "BAR".equals(selectedId), opacity);
+
+        // 5. Shoulder pills & face circles
         for (Control k : controls) {
             if (!isControlVisible(k)) continue;
             boolean pressed = k.pointerId != -1;
-            float cx = k.fx * w, cy = k.fy * h;
-            float r = k.fr * h * (pressed ? 0.94f : 1.0f);
-            float rx = k.widePill ? r * 1.45f : r;
-            float ry = k.widePill ? r * 0.78f : r;
-            rect.set(cx - rx, cy - ry, cx + rx, cy + ry);
-
-            float corner = k.widePill ? ry : rx;
-            LiquidGlassTheme.drawLiquidButton(c, rect, corner, k.tintRgb, k.darkGlass, pressed,
-                    editMode && k.id.equals(selectedId), opacity);
-
-            float ts = (k.widePill ? ry : r) * (k.label.length() > 3 ? 0.56f : (k.label.length() > 1 ? 0.66f : 0.88f));
-            textPaint.setTextSize(ts);
-            textPaint.setColor(LiquidGlassTheme.withAlpha(
-                    "WHT".equals(k.id) ? 0x1E293B : Color.WHITE, Math.round(0xF5 * opacity)));
-            c.drawText(k.label, cx, cy + ts * 0.35f, textPaint);
+            boolean sel = editMode && k.id.equals(selectedId);
+            getControlBounds(k, rect);
+            if (k.shoulderPill) {
+                LiquidGlassTheme.drawMinimalShoulderPill(c, rect, k.badge,
+                        settings.showButtonHints ? k.hint : "", pressed, sel, opacity);
+            } else {
+                float r = rect.width() * 0.5f * (pressed ? 0.94f : 1.0f);
+                LiquidGlassTheme.drawMinimalCircle(c, rect.centerX(), rect.centerY(), r,
+                        k.badge, settings.showButtonHints ? k.hint : null, k.hintSide,
+                        pressed, sel, opacity);
+            }
         }
-    }
-
-    private void drawLiquidDpad(Canvas c, float cx, float cy, float r, float opacity) {
-        float armW = r * 0.60f;
-        float armLen = r * 0.68f;
-        float corner = armW * 0.35f;
-        boolean sel = editMode && "DPAD".equals(selectedId);
-
-        // Up petal
-        rect.set(cx - armW * 0.5f, cy - r, cx + armW * 0.5f, cy - r + armLen);
-        LiquidGlassTheme.drawLiquidButton(c, rect, corner, 0x161B26, true, (dpadDirMask & DPAD_UP) != 0, sel, opacity);
-        drawDpadArrow(c, rect.centerX(), rect.centerY(), "\u25B2", armW * 0.48f, opacity);
-
-        // Down petal
-        rect.set(cx - armW * 0.5f, cy + r - armLen, cx + armW * 0.5f, cy + r);
-        LiquidGlassTheme.drawLiquidButton(c, rect, corner, 0x161B26, true, (dpadDirMask & DPAD_DOWN) != 0, sel, opacity);
-        drawDpadArrow(c, rect.centerX(), rect.centerY(), "\u25BC", armW * 0.48f, opacity);
-
-        // Left petal
-        rect.set(cx - r, cy - armW * 0.5f, cx - r + armLen, cy + armW * 0.5f);
-        LiquidGlassTheme.drawLiquidButton(c, rect, corner, 0x161B26, true, (dpadDirMask & DPAD_LEFT) != 0, sel, opacity);
-        drawDpadArrow(c, rect.centerX(), rect.centerY(), "\u25C0", armW * 0.48f, opacity);
-
-        // Right petal
-        rect.set(cx + r - armLen, cy - armW * 0.5f, cx + r, cy + armW * 0.5f);
-        LiquidGlassTheme.drawLiquidButton(c, rect, corner, 0x161B26, true, (dpadDirMask & DPAD_RIGHT) != 0, sel, opacity);
-        drawDpadArrow(c, rect.centerX(), rect.centerY(), "\u25B6", armW * 0.48f, opacity);
-
-        // Center liquid glass pivot dot
-        float hub = armW * 0.36f;
-        rect.set(cx - hub, cy - hub, cx + hub, cy + hub);
-        LiquidGlassTheme.drawLiquidButton(c, rect, hub, 0x1E2636, true, dpadDirMask != 0, sel, opacity * 0.9f);
-    }
-
-    private void drawDpadArrow(Canvas c, float x, float y, String glyph, float sz, float opacity) {
-        subPaint.setTextSize(sz);
-        subPaint.setColor(LiquidGlassTheme.withAlpha(0xE2E8F0, Math.round(0xCC * opacity)));
-        c.drawText(glyph, x, y + sz * 0.35f, subPaint);
     }
 
     // -------------------------------------------------------- Layout persistence
@@ -546,8 +610,11 @@ public class LiquidGlassPadView extends View {
     private void saveLayout() {
         try {
             JSONObject root = new JSONObject();
+            root.put("version", 2);
             root.put("STICK", pack(stickFx, stickFy, stickFr));
+            root.put("RSTICK", pack(rstickFx, rstickFy, rstickFr));
             root.put("DPAD", pack(dpadFx, dpadFy, dpadFr));
+            root.put("BAR", pack(barFx, barFy, barFr));
             for (Control k : controls) {
                 root.put(k.id, pack(k.fx, k.fy, k.fr));
             }
@@ -575,17 +642,31 @@ public class LiquidGlassPadView extends View {
                 }
             }
             JSONObject root = new JSONObject(new String(data, StandardCharsets.UTF_8));
+            // Only apply layout v2 (minimalist layout); v1 old layout auto-migrates to new minimalist positions
+            if (root.optInt("version", 1) < 2) return;
             if (root.has("STICK")) {
                 JSONObject o = root.getJSONObject("STICK");
                 stickFx = (float) o.optDouble("x", stickDefX);
                 stickFy = (float) o.optDouble("y", stickDefY);
                 stickFr = (float) o.optDouble("r", stickDefR);
             }
+            if (root.has("RSTICK")) {
+                JSONObject o = root.getJSONObject("RSTICK");
+                rstickFx = (float) o.optDouble("x", rstickDefX);
+                rstickFy = (float) o.optDouble("y", rstickDefY);
+                rstickFr = (float) o.optDouble("r", rstickDefR);
+            }
             if (root.has("DPAD")) {
                 JSONObject o = root.getJSONObject("DPAD");
                 dpadFx = (float) o.optDouble("x", dpadDefX);
                 dpadFy = (float) o.optDouble("y", dpadDefY);
                 dpadFr = (float) o.optDouble("r", dpadDefR);
+            }
+            if (root.has("BAR")) {
+                JSONObject o = root.getJSONObject("BAR");
+                barFx = (float) o.optDouble("x", barDefX);
+                barFy = (float) o.optDouble("y", barDefY);
+                barFr = (float) o.optDouble("r", barDefR);
             }
             for (Control k : controls) {
                 if (root.has(k.id)) {

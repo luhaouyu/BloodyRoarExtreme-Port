@@ -14,6 +14,6 @@ void BumpSurfaceEpoch();
 uint32_t SurfaceEpoch();
 
 float DisplayAspect(float surface_aspect);
-void RecordPresentedFrame();
+void RecordPresentedFrame(bool rendered);
 
 }  // namespace br::host

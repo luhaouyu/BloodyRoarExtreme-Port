@@ -213,6 +213,8 @@ void Pace() {
     while (clock::now() < next) std::this_thread::yield();
 }
 
+bool SkipRenderFrame() { return false; }
+
 }  // namespace app
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {

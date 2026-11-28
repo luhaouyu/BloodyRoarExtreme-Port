@@ -18,8 +18,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Lightweight Console / Arcade center modal overlay rendered in Liquid Glass style.
- * Supports BOTH touch taps AND physical gamepad navigation (D-Pad/Stick/A/B/LB/RB).
+ * Minimalist Console Settings & Logs Panel.
+ * Shared seamlessly between LauncherActivity (embedded inside the minimalist console dashboard)
+ * and GameActivity (centered frosted modal overlay). Supports Touch + Physical Gamepad navigation.
  */
 public class ConsoleOverlayMenu extends FrameLayout {
 
@@ -30,15 +31,21 @@ public class ConsoleOverlayMenu extends FrameLayout {
         void onExitToLauncher();
     }
 
-    private static final String[] TABS = {"VIDEO", "CONTROLS", "AUDIO", "SYSTEM", "LOGS"};
+    public static final int TAB_PERFORMANCE = 0;
+    public static final int TAB_CONTROLS = 1;
+    public static final int TAB_AUDIO = 2;
+    public static final int TAB_SYSTEM = 3;
+    public static final int TAB_LOGS = 4;
+
+    private static final String[] TABS = {"PERFORMANCE", "CONTROLS", "AUDIO", "SYSTEM", "LOGS"};
 
     private final SettingsStore settings;
     private final Callbacks callbacks;
     private final boolean inGame;
+    private final boolean embedded;
 
     private final LinearLayout tabBar;
     private final LinearLayout listContainer;
-    private final TextView footerHint;
     private final List<TextView> tabViews = new ArrayList<>();
     private final List<RowItem> rows = new ArrayList<>();
 
@@ -64,66 +71,74 @@ public class ConsoleOverlayMenu extends FrameLayout {
     }
 
     public ConsoleOverlayMenu(Context ctx, SettingsStore settings, boolean inGame, Callbacks callbacks) {
+        this(ctx, settings, inGame, false, callbacks);
+    }
+
+    public ConsoleOverlayMenu(Context ctx, SettingsStore settings, boolean inGame, boolean embedded, Callbacks callbacks) {
         super(ctx);
         this.settings = settings;
         this.inGame = inGame;
+        this.embedded = embedded;
         this.callbacks = callbacks;
 
-        setBackgroundColor(0xA6050810);
+        if (!embedded) {
+            setBackgroundColor(0xB805070B);
+        }
         setClickable(true);
         setFocusable(true);
 
-        // Centered arcade/console Liquid Glass panel
         LinearLayout modal = new LinearLayout(ctx);
         modal.setOrientation(LinearLayout.VERTICAL);
-        modal.setPadding(dp(18), dp(14), dp(18), dp(14));
-        modal.setBackground(LiquidGlassTheme.makeGlassPanel(dp(20), false));
+        modal.setPadding(dp(embedded ? 16 : 20), dp(embedded ? 12 : 16), dp(embedded ? 16 : 20), dp(embedded ? 12 : 16));
+        modal.setBackground(LiquidGlassTheme.makeGlassPanel(dp(18), false));
 
-        // Header bar
-        LinearLayout header = new LinearLayout(ctx);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
+        // Header bar (compact in modal mode, omitted when embedded inside Launcher top-bar)
+        if (!embedded) {
+            LinearLayout header = new LinearLayout(ctx);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = new TextView(ctx);
-        title.setText("BLOODY ROAR EXTREME  \u2022  CONSOLE MENU");
-        title.setTextSize(15);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(0xFFF8FAFC);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView title = new TextView(ctx);
+            title.setText("Bloody Roar: Extreme");
+            title.setTextSize(16);
+            title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            title.setTextColor(0xFFF8FAFC);
+            header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView closeBtn = new TextView(ctx);
-        closeBtn.setText(inGame ? "RESUME (B)" : "CLOSE");
-        closeBtn.setTextSize(12);
-        closeBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        closeBtn.setTextColor(Color.WHITE);
-        closeBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
-        closeBtn.setBackground(LiquidGlassTheme.makeGlassPanel(dp(14), true));
-        closeBtn.setOnClickListener(v -> {
-            if (callbacks != null) callbacks.onCloseOverlay();
-        });
-        header.addView(closeBtn);
-        modal.addView(header);
+            TextView closeBtn = new TextView(ctx);
+            closeBtn.setText(inGame ? "Resume" : "Close");
+            closeBtn.setTextSize(12);
+            closeBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            closeBtn.setTextColor(0xFF0D1117);
+            closeBtn.setPadding(dp(16), dp(6), dp(16), dp(6));
+            closeBtn.setBackground(LiquidGlassTheme.makeGlassPanel(dp(16), true));
+            closeBtn.setOnClickListener(v -> {
+                if (callbacks != null) callbacks.onCloseOverlay();
+            });
+            header.addView(closeBtn);
+            modal.addView(header);
+        }
 
-        // Tabs row
+        // Minimalist category pill tabs
         tabBar = new LinearLayout(ctx);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        tabBar.setGravity(Gravity.CENTER);
+        tabBar.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams tabBarLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tabBarLp.topMargin = dp(10);
+        tabBarLp.topMargin = dp(embedded ? 0 : 12);
         tabBarLp.bottomMargin = dp(10);
         for (int i = 0; i < TABS.length; i++) {
             final int idx = i;
             TextView tv = new TextView(ctx);
             tv.setText(TABS[i]);
-            tv.setTextSize(12);
+            tv.setTextSize(11);
             tv.setTypeface(Typeface.DEFAULT_BOLD);
             tv.setGravity(Gravity.CENTER);
-            tv.setPadding(dp(10), dp(8), dp(10), dp(8));
+            tv.setPadding(dp(12), dp(6), dp(12), dp(6));
             tv.setOnClickListener(v -> selectTab(idx));
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            tlp.leftMargin = dp(3);
-            tlp.rightMargin = dp(3);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.rightMargin = dp(6);
             tabBar.addView(tv, tlp);
             tabViews.add(tv);
         }
@@ -131,26 +146,33 @@ public class ConsoleOverlayMenu extends FrameLayout {
 
         // Scrollable option list
         ScrollView scroll = new ScrollView(ctx);
+        scroll.setVerticalScrollBarEnabled(false);
         listContainer = new LinearLayout(ctx);
         listContainer.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(listContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         modal.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Gamepad / Touch navigation hint bar
-        footerHint = new TextView(ctx);
-        footerHint.setText("D-Pad: Move   \u2022   Left/Right: Change   \u2022   A: Select   \u2022   LB/RB: Tabs   \u2022   B: Resume");
-        footerHint.setTextSize(11);
-        footerHint.setTextColor(0xAA94A3B8);
-        footerHint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        flp.topMargin = dp(8);
-        modal.addView(footerHint, flp);
+        // Minimalist footer legend (only in modal mode; Launcher renders its own console bottom bar)
+        if (!embedded) {
+            TextView footerHint = new TextView(ctx);
+            footerHint.setText("D-Pad Move   \u00B7   Left/Right Adjust   \u00B7   LB/RB Category   \u00B7   B Resume");
+            footerHint.setTextSize(10);
+            footerHint.setTextColor(0x9994A3B8);
+            footerHint.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            flp.topMargin = dp(8);
+            modal.addView(footerHint, flp);
+        }
 
-        int modalW = Math.min(dp(640), Math.round(ctx.getResources().getDisplayMetrics().widthPixels * 0.84f));
-        int modalH = Math.min(dp(380), Math.round(ctx.getResources().getDisplayMetrics().heightPixels * 0.86f));
-        addView(modal, new LayoutParams(modalW, modalH, Gravity.CENTER));
+        if (embedded) {
+            addView(modal, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            int modalW = Math.min(dp(620), Math.round(ctx.getResources().getDisplayMetrics().widthPixels * 0.84f));
+            int modalH = Math.min(dp(370), Math.round(ctx.getResources().getDisplayMetrics().heightPixels * 0.84f));
+            addView(modal, new LayoutParams(modalW, modalH, Gravity.CENTER));
+        }
 
         selectTab(0);
     }
@@ -160,10 +182,14 @@ public class ConsoleOverlayMenu extends FrameLayout {
         focusedRow = 0;
         for (int i = 0; i < tabViews.size(); i++) {
             boolean sel = (i == currentTab);
-            tabViews.get(i).setBackground(LiquidGlassTheme.makeGlassChip(dp(12), sel));
-            tabViews.get(i).setTextColor(sel ? Color.WHITE : 0xCC94A3B8);
+            tabViews.get(i).setBackground(LiquidGlassTheme.makeTabPill(dp(14), sel));
+            tabViews.get(i).setTextColor(sel ? 0xFF0D1117 : 0xAA94A3B8);
         }
         rebuildTabContent();
+    }
+
+    public int getCurrentTab() {
+        return currentTab;
     }
 
     public void handleGamepadNav(int action) {
@@ -224,58 +250,94 @@ public class ConsoleOverlayMenu extends FrameLayout {
         listContainer.removeAllViews();
         rows.clear();
 
-        if (currentTab == 0) {
-            // VIDEO
+        if (currentTab == TAB_PERFORMANCE) {
+            // Merged Video + Performance Optimization
+            final String[] presets = {"Low-End (30 FPS Full Speed)", "Balanced (Auto No Slow-Mo)", "High-End (60 FPS HD)", "Custom"};
+            addOptionRow("Performance Preset", () -> presets[Math.max(0, Math.min(3, settings.perfPreset))], dir -> {
+                int cur = settings.perfPreset > 2 ? 0 : settings.perfPreset;
+                int next = (cur + (dir < 0 ? -1 : 1) + 3) % 3;
+                settings.applyPreset(next);
+                rebuildTabContent();
+            });
+
+            final int[] fpsVals = {60, 30, 0};
+            addOptionRow("Frame Rate Mode", () -> {
+                if (settings.fpsLimit == 0) return "Unlimited";
+                if (settings.fpsLimit <= 30) return "30 FPS (Full Speed)";
+                return "60 FPS";
+            }, dir -> {
+                int pos = indexOf(fpsVals, settings.fpsLimit, 0);
+                settings.fpsLimit = fpsVals[(pos + (dir == 0 ? 1 : dir) + fpsVals.length) % fpsVals.length];
+                settings.perfPreset = SettingsStore.PRESET_CUSTOM;
+            });
+
+            addToggleRow("Auto Frame Skip (No Slow-Mo)", () -> settings.frameSkip, v -> {
+                settings.frameSkip = v;
+                settings.perfPreset = SettingsStore.PRESET_CUSTOM;
+            });
+
             final int[] scales = {50, 75, 100, 125, 150, 200};
-            addOptionRow("Resolution Scale", () -> settings.renderScale + "%", dir -> {
+            addOptionRow("Resolution Scale", () -> {
+                if (settings.renderScale == 100) return "100% (480p Native)";
+                if (settings.renderScale == 150) return "150% (720p HD)";
+                if (settings.renderScale == 200) return "200% (960p)";
+                return settings.renderScale + "%";
+            }, dir -> {
                 int pos = indexOf(scales, settings.renderScale, 2);
                 settings.renderScale = scales[(pos + (dir == 0 ? 1 : dir) + scales.length) % scales.length];
+                settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });
+
             final String[] aspects = {"4:3 Original", "16:9 Widescreen", "Fill Screen"};
             addOptionRow("Aspect Ratio", () -> aspects[settings.aspectMode % aspects.length], dir -> {
                 settings.aspectMode = (settings.aspectMode + (dir == 0 ? 1 : dir) + aspects.length) % aspects.length;
             });
-            final int[] fpsVals = {30, 60, 0};
-            addOptionRow("FPS Limit", () -> settings.fpsLimit == 0 ? "Unlimited" : settings.fpsLimit + " FPS", dir -> {
-                int pos = indexOf(fpsVals, settings.fpsLimit, 1);
-                settings.fpsLimit = fpsVals[(pos + (dir == 0 ? 1 : dir) + fpsVals.length) % fpsVals.length];
+
+            addToggleRow("VSync (Off = Lower Latency)", () -> settings.vsync, v -> {
+                settings.vsync = v;
+                settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });
-            addToggleRow("VSync", () -> settings.vsync, v -> settings.vsync = v);
-            addToggleRow("Frame Skip", () -> settings.frameSkip, v -> settings.frameSkip = v);
+
             final int[] anisoVals = {0, 2, 4, 8, 16};
-            addOptionRow("Anisotropic Filtering", () -> settings.anisotropy == 0 ? "Off" : settings.anisotropy + "x", dir -> {
-                int pos = indexOf(anisoVals, settings.anisotropy, 2);
+            addOptionRow("Anisotropic Filter", () -> settings.anisotropy == 0 ? "Off" : settings.anisotropy + "x", dir -> {
+                int pos = indexOf(anisoVals, settings.anisotropy, 1);
                 settings.anisotropy = anisoVals[(pos + (dir == 0 ? 1 : dir) + anisoVals.length) % anisoVals.length];
+                settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });
-            final String[] filters = {"None", "Sharpen", "Vivid", "CRT Scanlines"};
+
+            final String[] filters = {"None", "Sharpen", "Vivid", "CRT"};
             addOptionRow("Screen Filter", () -> filters[settings.postFilter % filters.length], dir -> {
                 settings.postFilter = (settings.postFilter + (dir == 0 ? 1 : dir) + filters.length) % filters.length;
             });
-            addToggleRow("FXAA Anti-Aliasing", () -> settings.fxaa, v -> settings.fxaa = v);
 
-        } else if (currentTab == 1) {
-            // CONTROLS
+            addToggleRow("FXAA Anti-Aliasing", () -> settings.fxaa, v -> {
+                settings.fxaa = v;
+                settings.perfPreset = SettingsStore.PRESET_CUSTOM;
+            });
+
+        } else if (currentTab == TAB_CONTROLS) {
             if (inGame) {
-                addActionRow("Edit Touch Button Layout (Drag & Resize)", "OPEN EDITOR", () -> {
+                addActionRow("Edit Touch Layout (Drag & Resize)", "OPEN EDITOR", () -> {
                     if (callbacks != null) callbacks.onStartLayoutEditor();
                 });
             }
-            final String[] stickModes = {"3D Stick + D-Pad", "3D Stick Only", "D-Pad Only"};
+            final String[] stickModes = {"Stick + D-Pad", "Stick Only", "D-Pad Only"};
             addOptionRow("Left Control Mode", () -> stickModes[settings.stickMode % stickModes.length], dir -> {
                 settings.stickMode = (settings.stickMode + (dir == 0 ? 1 : dir) + stickModes.length) % stickModes.length;
             });
-            addToggleRow("Floating 3D Analog Stick", () -> settings.floatingStick, v -> settings.floatingStick = v);
-            addOptionRow("Button Opacity", () -> settings.buttonOpacity + "%", dir -> {
+            addToggleRow("Floating Left Stick", () -> settings.floatingStick, v -> settings.floatingStick = v);
+            addToggleRow("Show Right Stick (RS)", () -> settings.showRightStick, v -> settings.showRightStick = v);
+            addToggleRow("Show Action Labels", () -> settings.showButtonHints, v -> settings.showButtonHints = v);
+            addToggleRow("Show LB / RB Shoulder Pills", () -> settings.showBlackWhite, v -> settings.showBlackWhite = v);
+            addToggleRow("Show Fighting Macros (B+ / Throw)", () -> settings.showFightingMacros, v -> settings.showFightingMacros = v);
+            addOptionRow("Overlay Opacity", () -> settings.buttonOpacity + "%", dir -> {
                 int step = (dir < 0) ? -10 : 10;
                 settings.buttonOpacity = Math.max(30, Math.min(100, settings.buttonOpacity + step));
             });
-            addToggleRow("Show Black & White Glass Buttons", () -> settings.showBlackWhite, v -> settings.showBlackWhite = v);
-            addToggleRow("Show Fighting Macros (BEAST+ / THROW)", () -> settings.showFightingMacros, v -> settings.showFightingMacros = v);
             addToggleRow("Touch Haptic Feedback", () -> settings.hapticTouch, v -> settings.hapticTouch = v);
-            addToggleRow("Gamepad / Phone Rumble", () -> settings.gamepadRumble, v -> settings.gamepadRumble = v);
+            addToggleRow("Controller / Phone Rumble", () -> settings.gamepadRumble, v -> settings.gamepadRumble = v);
 
-        } else if (currentTab == 2) {
-            // AUDIO
+        } else if (currentTab == TAB_AUDIO) {
             addOptionRow("Master Volume", () -> settings.masterVolume + "%", dir -> {
                 int step = (dir < 0) ? -10 : 10;
                 settings.masterVolume = Math.max(0, Math.min(100, settings.masterVolume + step));
@@ -286,17 +348,17 @@ public class ConsoleOverlayMenu extends FrameLayout {
                 settings.audioLatency = (settings.audioLatency + (dir == 0 ? 1 : dir) + latNames.length) % latNames.length;
             });
 
-        } else if (currentTab == 3) {
-            // SYSTEM
+        } else if (currentTab == TAB_SYSTEM) {
+            addToggleRow("Show Minimal FPS & Speed HUD", () -> settings.showFpsHud, v -> settings.showFpsHud = v);
             final String[] langs = {"", "English", "Japanese", "German", "French", "Spanish", "Italian"};
-            addOptionRow("Xbox Console Language", () -> langs[Math.max(1, Math.min(6, settings.consoleLanguage))], dir -> {
+            addOptionRow("Console Language", () -> langs[Math.max(1, Math.min(6, settings.consoleLanguage))], dir -> {
                 int next = settings.consoleLanguage + (dir == 0 ? 1 : dir);
                 if (next < 1) next = 6;
                 if (next > 6) next = 1;
                 settings.consoleLanguage = next;
             });
-            addToggleRow("Show FPS & Frame-Time HUD", () -> settings.showFpsHud, v -> settings.showFpsHud = v);
-            addInfoRow("Internal Project Folder", ProjectStorage.projectDir(getContext()).getAbsolutePath());
+            addInfoRow("Graphics Backend", "Native ARM64 \u00B7 Vulkan 1.1+");
+            addInfoRow("Project Folder", ProjectStorage.projectDir(getContext()).getAbsolutePath());
             addInfoRow("Active Game ISO", ProjectStorage.describeActiveIso(getContext()));
             if (inGame) {
                 addActionRow("Return to Launcher", "EXIT GAME", () -> {
@@ -304,11 +366,10 @@ public class ConsoleOverlayMenu extends FrameLayout {
                 });
             }
 
-        } else if (currentTab == 4) {
-            // LOGS & DEBUG
+        } else if (currentTab == TAB_LOGS) {
             addToggleRow("Verbose Debug Logging", () -> settings.verboseLog, v -> settings.verboseLog = v);
-            addInfoRow("Log File Location", ProjectStorage.logFile(getContext()).getAbsolutePath());
-            addActionRow("Clear Internal Logs", "CLEAR", () -> {
+            addInfoRow("Log Path", ProjectStorage.logFile(getContext()).getAbsolutePath());
+            addActionRow("Clear Log File", "CLEAR", () -> {
                 try { NativeEngine.nativeClearLogs(); } catch (UnsatisfiedLinkError ignored) {}
                 File lf = ProjectStorage.logFile(getContext());
                 if (lf.exists()) lf.delete();
@@ -317,7 +378,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
             TextView logBox = new TextView(getContext());
             logBox.setTypeface(Typeface.MONOSPACE);
             logBox.setTextSize(10);
-            logBox.setTextColor(0xFFD1FAE5);
+            logBox.setTextColor(0xFFCBD5E1);
             logBox.setPadding(dp(10), dp(8), dp(10), dp(8));
             logBox.setBackground(LiquidGlassTheme.makeGlassChip(dp(10), false));
             logBox.setText(readLogPreview());
@@ -336,7 +397,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
         } catch (UnsatisfiedLinkError ignored) {
         }
         File f = ProjectStorage.logFile(getContext());
-        if (!f.exists()) return "No log written yet. Launch the game to generate bloodyroar.log in /storage/emulated/0/Project/.";
+        if (!f.exists()) return "No log written yet. Launch the game to create bloodyroar.log in /storage/emulated/0/Project/.";
         try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
             long len = raf.length();
             long start = Math.max(0, len - 2400);
@@ -367,10 +428,10 @@ public class ConsoleOverlayMenu extends FrameLayout {
 
         TextView val = new TextView(getContext());
         val.setText(valueFn.get());
-        val.setTextSize(13);
+        val.setTextSize(12);
         val.setTypeface(Typeface.DEFAULT_BOLD);
-        val.setTextColor(0xFF93C5FD);
-        val.setPadding(dp(12), dp(4), dp(12), dp(4));
+        val.setTextColor(0xFFFFFFFF);
+        val.setPadding(dp(10), dp(4), dp(10), dp(4));
         row.addView(val);
 
         final int idx = rows.size();
@@ -382,7 +443,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
             focusedRow = idx;
             adjuster.adjust(1);
             commitSettings();
-            refresh.run();
+            if (idx < rows.size()) refresh.run();
             updateRowFocusVisuals();
         });
         listContainer.addView(row);
@@ -398,11 +459,11 @@ public class ConsoleOverlayMenu extends FrameLayout {
 
         TextView btn = new TextView(getContext());
         btn.setText(btnText);
-        btn.setTextSize(12);
+        btn.setTextSize(11);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setTextColor(Color.WHITE);
+        btn.setTextColor(0xFF0D1117);
         btn.setPadding(dp(12), dp(5), dp(12), dp(5));
-        btn.setBackground(LiquidGlassTheme.makeGlassPanel(dp(10), true));
+        btn.setBackground(LiquidGlassTheme.makeGlassPanel(dp(12), true));
         row.addView(btn);
 
         final int idx = rows.size();
@@ -423,14 +484,14 @@ public class ConsoleOverlayMenu extends FrameLayout {
         name.setText(label);
         name.setTextSize(12);
         name.setTextColor(0xFF94A3B8);
-        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.42f));
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.38f));
 
         TextView val = new TextView(getContext());
         val.setText(value);
         val.setTextSize(11);
-        val.setTextColor(0xFFCBD5E1);
+        val.setTextColor(0xFFE2E8F0);
         val.setGravity(Gravity.END);
-        row.addView(val, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.58f));
+        row.addView(val, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.62f));
         listContainer.addView(row);
     }
 
@@ -438,7 +499,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(12), dp(9), dp(12), dp(9));
+        row.setPadding(dp(14), dp(9), dp(14), dp(9));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(5);
@@ -449,7 +510,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
     private void updateRowFocusVisuals() {
         for (int i = 0; i < rows.size(); i++) {
             boolean focused = (i == focusedRow);
-            rows.get(i).root.setBackground(LiquidGlassTheme.makeGlassChip(dp(11), focused));
+            rows.get(i).root.setBackground(LiquidGlassTheme.makeGlassChip(dp(10), focused));
         }
     }
 

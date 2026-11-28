@@ -60,7 +60,7 @@ public final class NativeEngine {
             boolean hapticTouch, boolean gamepadRumble, int consoleLang,
             boolean showFpsHud, boolean verboseLog);
 
-    /** Returns float[3]: { fps, frameMs, framesPresented } */
+    /** Returns float[4]: { renderFps, frameMs, framesPresented, simFps } */
     public static native float[] nativeGetTelemetry();
 
     public static native String nativeGetLogPath();

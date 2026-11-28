@@ -95,5 +95,7 @@ extern const GameInfo kGame;
 
 // sleeps out the rest of the frame for the fps cap
 void Pace();
+// true when the current frame's GPU rendering should be skipped to keep 60Hz full-speed game logic
+bool SkipRenderFrame();
 
 }  // namespace app

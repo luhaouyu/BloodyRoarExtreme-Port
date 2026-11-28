@@ -36,12 +36,12 @@ void ParseLine(const std::string& line) {
         if (v == "false" || v == "0") return false;
         return def;
     };
-    if (k == "render_scale") g_cfg.render_scale = std::clamp(as_u32(100), 50u, 200u);
+    if (k == "render_scale") g_cfg.render_scale = std::clamp(as_u32(100), 50u, 250u);
     else if (k == "aspect_mode") g_cfg.aspect_mode = std::min(as_u32(1), 2u);
     else if (k == "fps_limit") g_cfg.fps_limit = as_u32(60);
-    else if (k == "vsync") g_cfg.vsync = as_bool(true);
-    else if (k == "frame_skip") g_cfg.frame_skip = as_bool(false);
-    else if (k == "anisotropy") g_cfg.anisotropy = std::min(as_u32(4), 16u);
+    else if (k == "vsync") g_cfg.vsync = as_bool(false);
+    else if (k == "frame_skip") g_cfg.frame_skip = as_bool(true);
+    else if (k == "anisotropy") g_cfg.anisotropy = std::min(as_u32(2), 16u);
     else if (k == "post_filter") g_cfg.post_filter = std::min(as_u32(0), 3u);
     else if (k == "fxaa") g_cfg.fxaa = as_bool(false);
     else if (k == "master_volume") g_cfg.master_volume = std::min(as_u32(100), 100u);
@@ -51,7 +51,7 @@ void ParseLine(const std::string& line) {
     else if (k == "gamepad_rumble") g_cfg.gamepad_rumble = as_bool(true);
     else if (k == "console_language") g_cfg.console_language = std::clamp(as_u32(1), 1u, 6u);
     else if (k == "show_fps_hud") g_cfg.show_fps_hud = as_bool(true);
-    else if (k == "verbose_log") g_cfg.verbose_log = as_bool(true);
+    else if (k == "verbose_log") g_cfg.verbose_log = as_bool(false);
 }
 }  // namespace
 
