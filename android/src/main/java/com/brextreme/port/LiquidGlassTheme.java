@@ -69,10 +69,18 @@ public final class LiquidGlassTheme {
                 : withAlpha(0xFFFFFF, Math.round((pressed ? 0xEE : 0x62) * opacity)));
         c.drawCircle(cx, cy, r, stroke);
 
-        // Center vector icon (or letter fallback)
+        // Center vector icon + subtle Xbox letter tag (makes menus & fights both crystal clear)
         int fg = withAlpha(0xFFFFFF, Math.round((pressed ? 0xFF : 0xEA) * opacity));
         if (iconType != ICON_NONE) {
-            drawActionIcon(c, cx, cy, r * 0.48f, iconType, fg);
+            drawActionIcon(c, cx, cy - r * 0.10f, r * 0.42f, iconType, fg);
+            if (mainText != null && !mainText.isEmpty()) {
+                text.setTypeface(Typeface.DEFAULT_BOLD);
+                text.setTextAlign(Paint.Align.CENTER);
+                float lts = r * 0.30f;
+                text.setTextSize(lts);
+                text.setColor(withAlpha(0xCBD5E1, Math.round((pressed ? 0xFF : 0xB8) * opacity)));
+                c.drawText(mainText, cx, cy + r * 0.68f, text);
+            }
         } else {
             text.setTypeface(Typeface.DEFAULT_BOLD);
             text.setTextAlign(Paint.Align.CENTER);
@@ -82,21 +90,24 @@ public final class LiquidGlassTheme {
             c.drawText(mainText, cx, cy + ts * 0.35f, text);
         }
 
-        // Optional minimalist side hint (e.g. "Guard", "Punch", "Beast", "Kick")
+        // Optional minimalist action label: -1 left, 0 top, 1 right, 2 bottom
         if (subHint != null && !subHint.isEmpty()) {
             text.setTypeface(Typeface.DEFAULT);
-            float hs = r * 0.36f;
+            float hs = r * 0.32f;
             text.setTextSize(hs);
-            text.setColor(withAlpha(0xE2E8F0, Math.round(0xC4 * opacity)));
+            text.setColor(withAlpha(0xE2E8F0, Math.round(0xB8 * opacity)));
             if (hintSide < 0) {
                 text.setTextAlign(Paint.Align.RIGHT);
-                c.drawText(subHint, cx - r * 1.24f, cy + hs * 0.35f, text);
-            } else if (hintSide > 0) {
+                c.drawText(subHint, cx - r * 1.18f, cy + hs * 0.35f, text);
+            } else if (hintSide == 1) {
                 text.setTextAlign(Paint.Align.LEFT);
-                c.drawText(subHint, cx + r * 1.24f, cy + hs * 0.35f, text);
+                c.drawText(subHint, cx + r * 1.18f, cy + hs * 0.35f, text);
+            } else if (hintSide == 2) {
+                text.setTextAlign(Paint.Align.CENTER);
+                c.drawText(subHint, cx, cy + r * 1.38f, text);
             } else {
                 text.setTextAlign(Paint.Align.CENTER);
-                c.drawText(subHint, cx, cy - r * 1.26f, text);
+                c.drawText(subHint, cx, cy - r * 1.18f, text);
             }
             text.setTextAlign(Paint.Align.CENTER);
         }

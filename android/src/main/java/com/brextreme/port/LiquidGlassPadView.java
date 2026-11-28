@@ -90,27 +90,27 @@ public class LiquidGlassPadView extends View {
     private SettingsStore settings;
     private final HostCallbacks callbacks;
 
-    // Left Analog Stick (LS)
-    private float stickDefX = 0.105f, stickDefY = 0.74f, stickDefR = 0.138f;
+    // Left Analog Stick (LS) — ergonomic thumb reach with breathing room from edges & D-Pad
+    private float stickDefX = 0.105f, stickDefY = 0.720f, stickDefR = 0.130f;
     private float stickFx = stickDefX, stickFy = stickDefY, stickFr = stickDefR;
     private int stickPointer = -1;
     private float stickWellX = -1, stickWellY = -1;
     private float stickTiltX = 0f, stickTiltY = 0f;
 
     // Optional Right Analog Stick (RS)
-    private float rstickDefX = 0.735f, rstickDefY = 0.76f, rstickDefR = 0.122f;
+    private float rstickDefX = 0.695f, rstickDefY = 0.765f, rstickDefR = 0.115f;
     private float rstickFx = rstickDefX, rstickFy = rstickDefY, rstickFr = rstickDefR;
     private int rstickPointer = -1;
     private float rstickTiltX = 0f, rstickTiltY = 0f;
 
-    // Unified Minimalist Cross D-Pad (beside LS, matching reference UI)
-    private float dpadDefX = 0.255f, dpadDefY = 0.75f, dpadDefR = 0.115f;
+    // Unified Minimalist Cross D-Pad (cleanly offset beside LS with zero overlap)
+    private float dpadDefX = 0.252f, dpadDefY = 0.765f, dpadDefR = 0.108f;
     private float dpadFx = dpadDefX, dpadFy = dpadDefY, dpadFr = dpadDefR;
     private int dpadPointer = -1;
     private int dpadDirMask = 0;
 
-    // Bottom-center split capsule: [ ≡ Menu | ▸ Start ]
-    private float barDefX = 0.50f, barDefY = 0.91f, barDefR = 0.044f;
+    // Bottom-center slim split capsule: [ ≡ Menu | ▸ Start ]
+    private float barDefX = 0.500f, barDefY = 0.925f, barDefR = 0.038f;
     private float barFx = barDefX, barFy = barDefY, barFr = barDefR;
     private int menuHalfPointer = -1;
     private int startHalfPointer = -1;
@@ -136,34 +136,34 @@ public class LiquidGlassPadView extends View {
     private void buildDefaultControls() {
         controls.clear();
 
-        // Top-Left Shoulder Pills — clean minimalist, NO description text
+        // Top-Left Shoulder Pills — sleek compact pills tucked cleanly at top-left, NO description text
         controls.add(new Control("LT", "LT", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_LT,
-                0.085f, 0.245f, 0.044f, true, false, false));
+                0.068f, 0.215f, 0.041f, true, false, false));
         controls.add(new Control("LB", "LB", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_WHITE,
-                0.085f, 0.355f, 0.044f, true, true, false));
+                0.068f, 0.315f, 0.041f, true, true, false));
 
-        // Top-Right Shoulder Pills — clean minimalist, NO description text
+        // Top-Right Shoulder Pills — mirrored cleanly at top-right, NO description text
         controls.add(new Control("RT", "RT", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_RT,
-                0.915f, 0.245f, 0.044f, true, false, false));
+                0.932f, 0.215f, 0.041f, true, false, false));
         controls.add(new Control("RB", "RB", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_BLACK,
-                0.915f, 0.355f, 0.044f, true, true, false));
+                0.932f, 0.315f, 0.041f, true, true, false));
 
-        // Bottom-Right Face Diamond — Official Bloody Roar: Extreme (Xbox) controls:
-        //   Y = Guard (Logo Tameng), X = Punch, B = Beast, A = Kick (Tendang)
-        controls.add(new Control("Y", "Y", LiquidGlassTheme.ICON_SHIELD, "Guard", 1, 0, AN_Y,
-                0.870f, 0.545f, 0.064f, false, false, false));
+        // Bottom-Right Fighting Face Diamond — ergonomic symmetric spacing, zero edge clipping:
+        //   Y (Top) = Shield / Guard, X (Left) = Fist / Punch, B (Right) = Paw / Beast, A (Bottom) = Kick
+        controls.add(new Control("Y", "Y", LiquidGlassTheme.ICON_SHIELD, "Guard", 0, 0, AN_Y,
+                0.845f, 0.535f, 0.068f, false, false, false));
         controls.add(new Control("X", "X", LiquidGlassTheme.ICON_PUNCH, "Punch", -1, 0, AN_X,
-                0.815f, 0.665f, 0.064f, false, false, false));
+                0.778f, 0.675f, 0.068f, false, false, false));
         controls.add(new Control("B", "B", LiquidGlassTheme.ICON_BEAST, "Beast", 1, 0, AN_B,
-                0.925f, 0.665f, 0.064f, false, false, false));
-        controls.add(new Control("A", "A", LiquidGlassTheme.ICON_KICK, "Kick", 1, 0, AN_A,
-                0.870f, 0.785f, 0.064f, false, false, false));
+                0.912f, 0.675f, 0.068f, false, false, false));
+        controls.add(new Control("A", "A", LiquidGlassTheme.ICON_KICK, "Kick", 2, 0, AN_A,
+                0.845f, 0.815f, 0.068f, false, false, false));
 
         // Optional Fighting Macros (hidden by default for pure minimalist look)
         controls.add(new Control("MACRO_B", "B+", LiquidGlassTheme.ICON_NONE, "Beast+", 0, 0, AN_B | AN_X,
-                0.765f, 0.455f, 0.042f, true, false, true));
+                0.715f, 0.440f, 0.040f, true, false, true));
         controls.add(new Control("MACRO_T", "TH", LiquidGlassTheme.ICON_NONE, "Throw", 0, 0, AN_A | AN_X,
-                0.765f, 0.555f, 0.042f, true, false, true));
+                0.715f, 0.540f, 0.040f, true, false, true));
     }
 
     public void applySettings(SettingsStore s) {
@@ -614,7 +614,7 @@ public class LiquidGlassPadView extends View {
     private void saveLayout() {
         try {
             JSONObject root = new JSONObject();
-            root.put("version", 3);
+            root.put("version", 4);
             root.put("STICK", pack(stickFx, stickFy, stickFr));
             root.put("RSTICK", pack(rstickFx, rstickFy, rstickFr));
             root.put("DPAD", pack(dpadFx, dpadFy, dpadFr));
@@ -647,7 +647,7 @@ public class LiquidGlassPadView extends View {
             }
             JSONObject root = new JSONObject(new String(data, StandardCharsets.UTF_8));
             // Only apply layout v2 (minimalist layout); v1 old layout auto-migrates to new minimalist positions
-            if (root.optInt("version", 1) < 3) return;
+            if (root.optInt("version", 1) < 4) return;
             if (root.has("STICK")) {
                 JSONObject o = root.getJSONObject("STICK");
                 stickFx = (float) o.optDouble("x", stickDefX);

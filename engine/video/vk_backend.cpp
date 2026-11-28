@@ -46,6 +46,25 @@ constexpr VkFormat kBgra = VK_FORMAT_B8G8R8A8_UNORM;
 constexpr uint32_t kSetsPerPool = 1024;
 static_assert(sizeof(DrawConstants) <= kUboRange);
 
+// Fast single-tap blit shader for standard Present() without post-filter or gamma LUT:
+// eliminates nested loops, fwidth(), and branching across all 1M+ swapchain pixels on Mali GPUs.
+const char* kFastBlitHlsl = R"(
+cbuffer B : register(b1) { float4 uvrect; float4 opts; };
+Texture2D img : register(t0);
+SamplerState ls : register(s0);
+struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };
+O vs(uint id : SV_VertexID) {
+    O o;
+    float2 t = float2((id << 1) & 2, id & 2);
+    o.p = float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+    o.uv = uvrect.xy + t * uvrect.zw;
+    return o;
+}
+float4 psmain(O i) : SV_Target {
+    return float4(img.SampleLevel(ls, i.uv, 0).rgb, 1.0);
+}
+)";
+
 const char* kBlitHlsl = R"(
 cbuffer B : register(b1) { float4 uvrect; float4 opts; };
 Texture2D img : register(t0);
@@ -1032,9 +1051,10 @@ private:
         std::vector<VkDescriptorPool> pools;
         size_t pool_at = 0;  // the descriptor pool sets come from
         std::unordered_map<uint64_t, VkDescriptorSet> sets;
+        uint64_t view_gen = 0;  // matches view_gen_ while cached sets remain valid across frames
         VkSemaphore acquire = VK_NULL_HANDLE;
-        VkQueryPool times = VK_NULL_HANDLE;  // the command buffer's start and end on the GPU, for its load
-        bool timed = false;                  // submitted with both written
+        VkQueryPool times = VK_NULL_HANDLE;  // disabled on mobile to avoid BOTTOM_OF_PIPE sync stalls
+        bool timed = false;
     };
     struct Alloc {
         VkBuffer buf;
@@ -1223,12 +1243,28 @@ private:
     uint32_t bound_stencil_ = 0;
     bool bound_blend_valid_ = false;
     bool bound_stencil_valid_ = false;
-    // per-frame UBO cache to avoid re-uploading 3KB s.vsc into uncached coherent staging RAM on every draw
+    float bound_vp_[4] = {};
+    bool bound_vp_valid_ = false;
+    int32_t bound_sc_[4] = {};
+    bool bound_sc_valid_ = false;
+    // per-frame UBO & VB upload caches to cut uncached coherent staging RAM writes on low-end chips
     std::array<std::array<float, 4>, 192> vsc_cache_{};
     VkDeviceSize vsc_cache_off_ = 0;
     bool vsc_cache_valid_ = false;
     VkDeviceSize dummy_vsc_off_ = 0;
     bool dummy_vsc_valid_ = false;
+    struct VbCacheSlot {
+        const uint8_t* src = nullptr;
+        uint32_t bytes = 0;
+        uint64_t head = 0;
+        uint64_t tail = 0;
+        VkBuffer buf = VK_NULL_HANDLE;
+        VkDeviceSize off = 0;
+        uint32_t gen = 0;
+    };
+    std::array<VbCacheSlot, 64> vb_cache_{};
+    uint32_t vb_cache_gen_ = 1;
+    uint64_t view_gen_ = 1;  // bumped only when a sampled VkImageView is destroyed
 
     std::unordered_map<uint64_t, VkShaderModule> modules_;
     std::unordered_map<uint64_t, uint64_t> shader_src_;
@@ -1636,12 +1672,9 @@ bool VulkanBackend::CreateFrames() {
             return false;
         VkSemaphoreCreateInfo bi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         VK_CHECK(vkCreateSemaphore(dev_, &bi, nullptr, &f.acquire));
-        if (time_bits_) {
-            VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            qi.queryCount = 2;
-            if (vkCreateQueryPool(dev_, &qi, nullptr, &f.times) != VK_SUCCESS) f.times = VK_NULL_HANDLE;
-        }
+        // Skip GPU timestamp query pools on mobile TBDR GPUs (Mali/Adreno) to avoid BOTTOM_OF_PIPE sync stalls
+        f.times = VK_NULL_HANDLE;
+        f.view_gen = view_gen_;
     }
     return true;
 }
@@ -1750,7 +1783,10 @@ bool VulkanBackend::CreateBuffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlag
 }
 
 void VulkanBackend::Destroy(Image& im) {
-    if (im.view) vkDestroyImageView(dev_, im.view, nullptr);
+    if (im.view) {
+        vkDestroyImageView(dev_, im.view, nullptr);
+        view_gen_++;
+    }
     DropFramebuffers(im.attach);
     if (im.attach) vkDestroyImageView(dev_, im.attach, nullptr);
     if (im.image) vkDestroyImage(dev_, im.image, nullptr);
@@ -1809,8 +1845,14 @@ void VulkanBackend::Begin() {
     bound_pipe_ = VK_NULL_HANDLE;
     bound_blend_valid_ = false;
     bound_stencil_valid_ = false;
+    bound_vp_valid_ = false;
+    bound_sc_valid_ = false;
     vsc_cache_valid_ = false;
     dummy_vsc_valid_ = false;
+    if (++vb_cache_gen_ == 0) {
+        vb_cache_.fill({});
+        vb_cache_gen_ = 1;
+    }
 }
 
 uint64_t VulkanBackend::Completed() {
@@ -1886,9 +1928,15 @@ void VulkanBackend::ResetFrame(Frame& f) {
     for (Buffer& b : f.buffers) Destroy(b);
     f.images.clear();
     f.buffers.clear();
-    for (VkDescriptorPool p : f.pools) vkResetDescriptorPool(dev_, p, 0);
-    f.pool_at = 0;
-    f.sets.clear();
+    // Persistent descriptor set cache per frame slot: f.upload.buf never changes for slot f, so sets stay valid
+    // across frames until a sampled VkImageView is actually destroyed (view_gen_ bumps). Eliminates ~150
+    // vkAllocateDescriptorSets + vkUpdateDescriptorSets calls per frame on Mali!
+    if (f.view_gen != view_gen_ || f.sets.size() >= 4096) {
+        for (VkDescriptorPool p : f.pools) vkResetDescriptorPool(dev_, p, 0);
+        f.pool_at = 0;
+        f.sets.clear();
+        f.view_gen = view_gen_;
+    }
     f.used = 0;
 }
 
@@ -2096,6 +2144,8 @@ void VulkanBackend::EndRender() {
     bound_pipe_ = VK_NULL_HANDLE;
     bound_blend_valid_ = false;
     bound_stencil_valid_ = false;
+    bound_vp_valid_ = false;
+    bound_sc_valid_ = false;
 }
 
 // the layouts stay the attachment ones throughout, as with dynamic rendering: barriers outside do the transitions.
@@ -2177,11 +2227,17 @@ void VulkanBackend::DropFramebuffers(VkImageView v) {
 
 // in the D3D convention, y down from the top: a negative height turns Vulkan's clip space the same way up
 void VulkanBackend::SetViewport(float x, float y, float w, float h) {
+    if (bound_vp_valid_ && bound_vp_[0] == x && bound_vp_[1] == y && bound_vp_[2] == w && bound_vp_[3] == h) return;
+    bound_vp_[0] = x; bound_vp_[1] = y; bound_vp_[2] = w; bound_vp_[3] = h;
+    bound_vp_valid_ = true;
     VkViewport vp{x, y + h, w, -h, 0, 1};
     vkCmdSetViewport(Cb(), 0, 1, &vp);
 }
 
 void VulkanBackend::SetScissor(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    if (bound_sc_valid_ && bound_sc_[0] == x0 && bound_sc_[1] == y0 && bound_sc_[2] == x1 && bound_sc_[3] == y1) return;
+    bound_sc_[0] = x0; bound_sc_[1] = y0; bound_sc_[2] = x1; bound_sc_[3] = y1;
+    bound_sc_valid_ = true;
     VkRect2D r{{std::max(x0, 0), std::max(y0, 0)}, {uint32_t(std::max(x1 - std::max(x0, 0), 0)), uint32_t(std::max(y1 - std::max(y0, 0), 0))}};
     vkCmdSetScissor(Cb(), 0, 1, &r);
 }
@@ -3041,10 +3097,29 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     VkDeviceSize voffs[16];
     for (uint32_t i = 0; i < a.buffer_count; i++) {
         const VertexBuffer& b = a.buffers[i];
-        Alloc v = Upload(std::max<uint32_t>(b.bytes, 4), 16);
-        if (b.src && b.bytes) std::memcpy(v.cpu, b.src, b.bytes);
-        vbufs[i] = v.buf;
-        voffs[i] = v.off;
+        bool is_temp = !a.vertices.empty() || (!a.gathered[i].empty() && b.src == a.gathered[i].data());
+        if (!is_temp && b.src && b.bytes >= 64 && b.bytes <= kUploadSize / 4) {
+            uint64_t head = 0, tail = 0;
+            std::memcpy(&head, b.src, 8);
+            std::memcpy(&tail, b.src + b.bytes - 8, 8);
+            size_t slot_idx = (reinterpret_cast<uintptr_t>(b.src) >> 4) & 63u;
+            VbCacheSlot& cs = vb_cache_[slot_idx];
+            if (cs.gen == vb_cache_gen_ && cs.src == b.src && cs.bytes == b.bytes && cs.head == head && cs.tail == tail) {
+                vbufs[i] = cs.buf;
+                voffs[i] = cs.off;
+                continue;
+            }
+            Alloc v = Upload(b.bytes, 16);
+            std::memcpy(v.cpu, b.src, b.bytes);
+            cs = {b.src, b.bytes, head, tail, v.buf, v.off, vb_cache_gen_};
+            vbufs[i] = v.buf;
+            voffs[i] = v.off;
+        } else {
+            Alloc v = Upload(std::max<uint32_t>(b.bytes, 4), 16);
+            if (b.src && b.bytes) std::memcpy(v.cpu, b.src, b.bytes);
+            vbufs[i] = v.buf;
+            voffs[i] = v.off;
+        }
     }
     Alloc ib{};
     if (a.index_count) {
@@ -3054,7 +3129,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     }
     bool clamp = AnyStageWraps(s) && UnitTexcoords(a);
     VkSampler samplers[4];
-    for (int i = 0; i < 4; i++) samplers[i] = StageSampler(s, i, stages, clamp);
+    for (int i = 0; i < 4; i++) samplers[i] = s.textures[size_t(i)] ? StageSampler(s, i, stages, clamp) : point_;
     VkDescriptorSet set = Set(stages.view, samplers);
 
     // the rendering
@@ -3387,7 +3462,8 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         c[13] = fxaa ? 1.0f : 0.0f;
     }
     Alloc cbuf = Constants(c, sizeof(c));
-    VkPipeline pipe = t ? FullScreenPipeline(post ? kPresentHlsl : kBlitHlsl, "psmain", swap_fmt_, VK_FORMAT_UNDEFINED, false)
+    const char* blit_src = post ? kPresentHlsl : (gamma_ ? kBlitHlsl : kFastBlitHlsl);
+    VkPipeline pipe = t ? FullScreenPipeline(blit_src, "psmain", swap_fmt_, VK_FORMAT_UNDEFINED, false)
                         : VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (pipe) {
@@ -3397,10 +3473,11 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         const VkSampler samplers[4] = {linear_, point_, point_, point_};
         set = Set(views, samplers);
     }
+    bool covers_all = pipe && (vw >= w - 1.0f && vh >= h - 1.0f);
     VkRenderingAttachmentInfoKHR ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
     ca.imageView = swap_views_[index];
     ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    ca.loadOp = covers_all ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR;
     ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     ca.clearValue.color = {{0, 0, 0, 1}};
     VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};

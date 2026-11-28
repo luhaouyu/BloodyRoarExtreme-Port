@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cstring>
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #include <dxgiformat.h>
 
@@ -229,7 +232,21 @@ bool Pretransformed(const State& s) {
 IndexBounds IndexRange(const uint8_t* ip, uint32_t count) {
     uint16_t lo16 = 0xFFFF;
     uint16_t hi16 = 0;
-    for (uint32_t i = 0; i < count; i++) {
+    uint32_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    if (count >= 8) {
+        uint16x8_t vlo = vdupq_n_u16(0xFFFF);
+        uint16x8_t vhi = vdupq_n_u16(0);
+        for (; i + 8 <= count; i += 8) {
+            uint16x8_t v = vld1q_u16(reinterpret_cast<const uint16_t*>(ip + i * 2));
+            vlo = vminq_u16(vlo, v);
+            vhi = vmaxq_u16(vhi, v);
+        }
+        lo16 = vminvq_u16(vlo);
+        hi16 = vmaxvq_u16(vhi);
+    }
+#endif
+    for (; i < count; i++) {
         uint16_t v;
         std::memcpy(&v, ip + i * 2, 2);
         lo16 = std::min(lo16, v);
