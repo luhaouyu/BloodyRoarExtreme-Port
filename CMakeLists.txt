@@ -60,6 +60,7 @@ set(ENGINE_SOURCES
     ${REPO}/engine/core/storage.cpp
     ${REPO}/engine/core/runtime_host.cpp
     ${REPO}/engine/core/jni_bridge.cpp
+    ${REPO}/engine/core/perf_tuner.cpp
     ${REPO}/engine/video/d3d_5233_ext.cpp
     ${REPO}/engine/video/gpu_queue.cpp
     ${REPO}/engine/video/shader_compiler.cpp
@@ -100,8 +101,10 @@ set_source_files_properties(${SDK_RUNTIME_SOURCES} ${ENGINE_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-include;${REPO}/engine/compat/crt_shim.h;-O3"
 )
 
+# Recompiled guest code: hidden visibility turns the ~10k guest->guest calls per frame from PLT/GOT indirect
+# branches into direct BL calls (nothing dlsym()s guest functions; SDL_main and JNI live in engine/)
 set_source_files_properties(${RECOMP_SOURCES}
-    PROPERTIES COMPILE_OPTIONS "-O2;-w;-fno-strict-aliasing;-fsigned-char"
+    PROPERTIES COMPILE_OPTIONS "-O2;-w;-fno-strict-aliasing;-fsigned-char;-fvisibility=hidden;-fno-semantic-interposition"
 )
 
 target_link_libraries(brextreme PRIVATE
@@ -114,4 +117,7 @@ target_link_libraries(brextreme PRIVATE
     log
 )
 
-target_link_options(brextreme PRIVATE -Wl,-z,max-page-size=16384)
+# -Bsymbolic-functions: calls between functions of this library bind locally (direct calls, no PLT hops);
+# --gc-sections trims dead code for a smaller, cache-friendlier .text on low-end cores
+target_compile_options(brextreme PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(brextreme PRIVATE -Wl,-z,max-page-size=16384 -Wl,-Bsymbolic-functions -Wl,--gc-sections)

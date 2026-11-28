@@ -3664,4 +3664,6 @@ void WaitGpuFrame(uint64_t n) {
     if (g_vulkan) g_vulkan->WaitGpuFrame(n);
 }
 
+float GpuLoadPercent() { return g_gpu_load.load(std::memory_order_relaxed); }
+
 }  // namespace gpu

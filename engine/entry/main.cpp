@@ -109,7 +109,8 @@ int SDL_main(int /*argc*/, char** /*argv*/) {
                     break;
             }
         }
-        SDL_Delay(4);
+        // sleep until the next event (touch/gamepad/lifecycle) instead of waking 250x/s next to the hot threads
+        SDL_WaitEventTimeout(nullptr, 50);
     }
 
     LOGI("entry: shutting down cleanly");

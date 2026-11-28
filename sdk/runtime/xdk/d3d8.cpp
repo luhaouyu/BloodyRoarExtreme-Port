@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <map>
+#include <condition_variable>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -209,6 +210,10 @@ void ApplyDefaultStates(X86Context& ctx) {
 #endif
 }
 
+// the blank thread wakes BlockUntilVerticalBlank directly instead of the title polling every 300 us
+std::mutex g_vb_mx;
+std::condition_variable g_vb_cv;
+
 constexpr bool kVBlank = XDK_CDevice_VBlankCount != xdk::kUnknown && XDK_CDevice_VBlankEvent != xdk::kUnknown &&
                          XDK_CDevice_VBlankCallback != xdk::kUnknown;
 
@@ -222,6 +227,8 @@ void VerticalBlank(X86Context& ctx) {
         std::this_thread::sleep_until(next);
         uint32_t count = Dev(XDK_CDevice_VBlankCount) + 1, swaps = Dev(kDevSwapCount);
         SetDev(XDK_CDevice_VBlankCount, count);
+        { std::lock_guard<std::mutex> vb(g_vb_mx); }  // no lost wake-up between a waiter's check and its wait
+        g_vb_cv.notify_all();
         ObjectRef event = FromPointer(kDevice + XDK_CDevice_VBlankEvent);
         SetEvent(*event);
         if (uint32_t callback = Dev(XDK_CDevice_VBlankCallback)) {
@@ -513,8 +520,8 @@ HLE_STDCALL(D3DDevice_BlockUntilVerticalBlank, 0) {
     if (kVBlank) {
         uint32_t start = Dev(XDK_CDevice_VBlankCount);
         auto deadline = t0 + std::chrono::milliseconds(40);  // never hang if the blank thread is not running
-        while (Dev(XDK_CDevice_VBlankCount) == start && clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        std::unique_lock<std::mutex> vb(g_vb_mx);
+        g_vb_cv.wait_until(vb, deadline, [&] { return Dev(XDK_CDevice_VBlankCount) != start; });
     } else {
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
