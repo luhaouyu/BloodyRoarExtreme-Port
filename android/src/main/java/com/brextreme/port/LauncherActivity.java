@@ -81,6 +81,7 @@ public class LauncherActivity extends Activity {
             player.setLooping(true);
             player.setVolume(0f, 0f);
             player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING);
+            scaleLauncherVideo(player.getVideoWidth(), player.getVideoHeight());
             if (hasWindowFocus()) player.start();
         });
         backgroundVideo.setOnErrorListener((player, what, extra) -> true);
@@ -402,6 +403,21 @@ public class LauncherActivity extends Activity {
         row.addView(txt, tlp);
 
         return row;
+    }
+
+    private void scaleLauncherVideo(int videoWidth, int videoHeight) {
+        if (backgroundVideo == null || videoWidth <= 0 || videoHeight <= 0) return;
+        backgroundVideo.post(() -> {
+            int viewWidth = backgroundVideo.getWidth();
+            int viewHeight = backgroundVideo.getHeight();
+            if (viewWidth <= 0 || viewHeight <= 0) return;
+
+            float scale = Math.max((float) viewWidth / videoWidth, (float) viewHeight / videoHeight);
+            int scaledWidth = Math.round(videoWidth * scale);
+            int scaledHeight = Math.round(videoHeight * scale);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(scaledWidth, scaledHeight, Gravity.CENTER);
+            backgroundVideo.setLayoutParams(params);
+        });
     }
 
     private void switchMode(int mode) {
