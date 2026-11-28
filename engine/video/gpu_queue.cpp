@@ -18,7 +18,6 @@
 
 #include "core/diag.h"
 #include "core/log.h"
-#include "core/perf_tuner.h"
 #include "gpu/backend.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -423,7 +422,6 @@ private:
 
     void Run() {
         pthread_setname_np(pthread_self(), "render");
-        br::perf::RegisterHotThread(br::perf::Role::Render);
         for (;;) {
             Batch* b;
             {

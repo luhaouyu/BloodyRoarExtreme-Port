@@ -9,13 +9,7 @@
 #include "app/app.h"
 #include "core/config.h"
 #include "core/log.h"
-#include "core/perf_tuner.h"
 #include "core/storage.h"
-#include "gpu/backend.h"
-
-namespace gpu {
-float GpuLoadPercent();  // vk_backend.cpp, -1 without timestamp queries
-}
 
 namespace br::host {
 
@@ -164,18 +158,6 @@ void Pace() {
     static uint32_t s_ticks = 0, s_rendered = 0, s_over = 0;
     static double s_sum_ms = 0, s_max_ms = 0, s_slept_ms = 0;
 
-    static bool s_tuned = false;
-    if (!s_tuned) {
-        s_tuned = true;
-        br::perf::RegisterHotThread(br::perf::Role::Title);  // big cores, priority, timer slack, ADPF session
-    }
-    const auto entry = clock::now();
-    // the frame's own work (game logic + capture + waiting on the render thread), without the limiter's sleep:
-    // ADPF boosts clocks from this before frames start to overrun 16.67 ms
-    br::perf::ReportFrameWork(std::chrono::duration_cast<std::chrono::nanoseconds>(entry - s_prev).count());
-    static double s_work_ms = 0;
-    s_work_ms += std::chrono::duration<double, std::milli>(entry - s_prev).count();
-
     const bool was_skipped = br::host::g_skip_render.load(std::memory_order_relaxed);
     br::host::RecordPresentedFrame(!was_skipped);
 
@@ -246,17 +228,12 @@ void Pace() {
     if (overran) s_over++;
     double span = std::chrono::duration<double>(done - s_win_start).count();
     if (span >= 2.0) {
-        // work = title thread busy per tick; of which "wait" = blocked on the render thread / GPU (render-bound when
-        // wait is large, CPU-bound in the game logic when work - wait is large)
-        const double wait_ms = double(gpu::g_perf_wait_ns.exchange(0)) / 1e6 / s_ticks;
-        LOGR("perf: %.1f fps (%.1f ticks/s %.0f%%) cap=%u skip=%d scale=%u%% | avg %.1f ms max %.1f ms | sleep %.1f ms | over %u/%u"
-             " | work %.1f ms (wait render %.1f) gpu %.0f%%",
+        LOGR("perf: %.1f fps (%.1f ticks/s %.0f%%) cap=%u skip=%d scale=%u%% | avg %.1f ms max %.1f ms | sleep %.1f ms | over %u/%u",
              s_rendered / span, s_ticks / span, (s_ticks / span) * (100.0 / 60.0), cap, int(use_skip), cfg.render_scale,
-             s_sum_ms / s_ticks, s_max_ms, s_slept_ms / s_ticks, s_over, s_ticks,
-             s_work_ms / s_ticks, wait_ms, double(gpu::GpuLoadPercent()));
+             s_sum_ms / s_ticks, s_max_ms, s_slept_ms / s_ticks, s_over, s_ticks);
         s_win_start = done;
         s_ticks = s_rendered = s_over = 0;
-        s_sum_ms = s_max_ms = s_slept_ms = s_work_ms = 0;
+        s_sum_ms = s_max_ms = s_slept_ms = 0;
     }
 }
 
