@@ -51,26 +51,31 @@ public class LiquidGlassPadView extends View {
 
     private static final class Control {
         final String id;
-        final String badge;     // For shoulder pills: "LT","LB","RT","RB"; for circles: "A","B","X","Y"
-        final int iconType;     // Minimalist vector icon for face buttons
-        final String hint;      // Subtle action label (empty for L/R shoulder pills)
-        final int hintSide;     // -1 left, 0 top, 1 right (for circle face buttons)
+        final String badge;     // For shoulder pills: "L2","L1","R2","R1"; for circles: "A","B","X","Y"
+        final int iconType;     // Minimalist vector fighting icon for face buttons
+        final int psSymbol;     // Minimalist vector PS4 geometric symbol (△ □ ○ ×)
+        final String hint;      // Subtle action label (empty for L/R shoulder buttons)
+        final int hintSide;     // -1 left, 0 top, 1 right, 2 bottom (for circle face buttons)
         final int btnMask;
         final int analogMask;
         final boolean shoulderPill;
+        final boolean isTrigger;
+        final boolean isRightSide;
         final boolean isBlackWhite;
         final boolean isMacro;
         final float defX, defY, defR;
         float fx, fy, fr;
         int pointerId = -1;
 
-        Control(String id, String badge, int iconType, String hint, int hintSide,
+        Control(String id, String badge, int iconType, int psSymbol, String hint, int hintSide,
                 int btnMask, int analogMask,
                 float fx, float fy, float fr,
-                boolean shoulderPill, boolean isBlackWhite, boolean isMacro) {
+                boolean shoulderPill, boolean isTrigger, boolean isRightSide,
+                boolean isBlackWhite, boolean isMacro) {
             this.id = id;
             this.badge = badge;
             this.iconType = iconType;
+            this.psSymbol = psSymbol;
             this.hint = hint;
             this.hintSide = hintSide;
             this.btnMask = btnMask;
@@ -79,6 +84,8 @@ public class LiquidGlassPadView extends View {
             this.defY = this.fy = fy;
             this.defR = this.fr = fr;
             this.shoulderPill = shoulderPill;
+            this.isTrigger = isTrigger;
+            this.isRightSide = isRightSide;
             this.isBlackWhite = isBlackWhite;
             this.isMacro = isMacro;
         }
@@ -90,28 +97,29 @@ public class LiquidGlassPadView extends View {
     private SettingsStore settings;
     private final HostCallbacks callbacks;
 
-    // Left Analog Stick (LS) — ergonomic thumb reach with breathing room from edges & D-Pad
-    private float stickDefX = 0.105f, stickDefY = 0.720f, stickDefR = 0.130f;
+    // Left Analog Stick (LS) — ergonomic lower-left position matching PS4/Dolphin minimalist reference
+    private float stickDefX = 0.215f, stickDefY = 0.740f, stickDefR = 0.132f;
     private float stickFx = stickDefX, stickFy = stickDefY, stickFr = stickDefR;
     private int stickPointer = -1;
     private float stickWellX = -1, stickWellY = -1;
     private float stickTiltX = 0f, stickTiltY = 0f;
 
     // Optional Right Analog Stick (RS)
-    private float rstickDefX = 0.695f, rstickDefY = 0.765f, rstickDefR = 0.115f;
+    private float rstickDefX = 0.710f, rstickDefY = 0.770f, rstickDefR = 0.115f;
     private float rstickFx = rstickDefX, rstickFy = rstickDefY, rstickFr = rstickDefR;
     private int rstickPointer = -1;
     private float rstickTiltX = 0f, rstickTiltY = 0f;
 
-    // Unified Minimalist Cross D-Pad (cleanly offset beside LS with zero overlap)
-    private float dpadDefX = 0.252f, dpadDefY = 0.765f, dpadDefR = 0.108f;
+    // Minimalist PS4 Split-Petal D-Pad (cleanly positioned above-left of LS, matching reference)
+    private float dpadDefX = 0.135f, dpadDefY = 0.425f, dpadDefR = 0.125f;
     private float dpadFx = dpadDefX, dpadFy = dpadDefY, dpadFr = dpadDefR;
     private int dpadPointer = -1;
     private int dpadDirMask = 0;
 
-    // Bottom-center slim split capsule: [ ≡ Menu | ▸ Start ]
-    private float barDefX = 0.500f, barDefY = 0.925f, barDefR = 0.038f;
+    // Bottom-center minimalist circular icon trio: [ — Select ] [ ⚙ Menu ] [ ▸ Start ]
+    private float barDefX = 0.500f, barDefY = 0.915f, barDefR = 0.044f;
     private float barFx = barDefX, barFy = barDefY, barFr = barDefR;
+    private int backHalfPointer = -1;
     private int menuHalfPointer = -1;
     private int startHalfPointer = -1;
 
@@ -136,34 +144,34 @@ public class LiquidGlassPadView extends View {
     private void buildDefaultControls() {
         controls.clear();
 
-        // Top-Left Shoulder Pills — sleek compact pills tucked cleanly at top-left, NO description text
-        controls.add(new Control("LT", "LT", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_LT,
-                0.068f, 0.215f, 0.041f, true, false, false));
-        controls.add(new Control("LB", "LB", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_WHITE,
-                0.068f, 0.315f, 0.041f, true, true, false));
+        // Top-Left PS4 Shoulder Buttons (IDs kept as LT/LB for saved layout.json compatibility)
+        controls.add(new Control("LT", "L2", LiquidGlassTheme.ICON_NONE, LiquidGlassTheme.PS_NONE, "", 0, 0, AN_LT,
+                0.058f, 0.125f, 0.048f, true, true, false, false, false));
+        controls.add(new Control("LB", "L1", LiquidGlassTheme.ICON_NONE, LiquidGlassTheme.PS_NONE, "", 0, 0, AN_WHITE,
+                0.145f, 0.125f, 0.042f, true, false, false, true, false));
 
-        // Top-Right Shoulder Pills — mirrored cleanly at top-right, NO description text
-        controls.add(new Control("RT", "RT", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_RT,
-                0.932f, 0.215f, 0.041f, true, false, false));
-        controls.add(new Control("RB", "RB", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_BLACK,
-                0.932f, 0.315f, 0.041f, true, true, false));
+        // Top-Right PS4 Shoulder Buttons (IDs kept as RT/RB for saved layout.json compatibility)
+        controls.add(new Control("RT", "R2", LiquidGlassTheme.ICON_NONE, LiquidGlassTheme.PS_NONE, "", 0, 0, AN_RT,
+                0.942f, 0.125f, 0.048f, true, true, true, false, false));
+        controls.add(new Control("RB", "R1", LiquidGlassTheme.ICON_NONE, LiquidGlassTheme.PS_NONE, "", 0, 0, AN_BLACK,
+                0.855f, 0.125f, 0.042f, true, false, true, true, false));
 
-        // Bottom-Right Fighting Face Diamond — ergonomic symmetric spacing, zero edge clipping:
-        //   Y (Top) = Shield / Guard, X (Left) = Fist / Punch, B (Right) = Paw / Beast, A (Bottom) = Kick
-        controls.add(new Control("Y", "Y", LiquidGlassTheme.ICON_SHIELD, "Guard", 0, 0, AN_Y,
-                0.845f, 0.535f, 0.068f, false, false, false));
-        controls.add(new Control("X", "X", LiquidGlassTheme.ICON_PUNCH, "Punch", -1, 0, AN_X,
-                0.778f, 0.675f, 0.068f, false, false, false));
-        controls.add(new Control("B", "B", LiquidGlassTheme.ICON_BEAST, "Beast", 1, 0, AN_B,
-                0.912f, 0.675f, 0.068f, false, false, false));
-        controls.add(new Control("A", "A", LiquidGlassTheme.ICON_KICK, "Kick", 2, 0, AN_A,
-                0.845f, 0.815f, 0.068f, false, false, false));
+        // Bottom-Right PS4 Minimalist Fighting Face Diamond:
+        //   Y / △ (Top) = Shield / Guard, X / □ (Left) = Fist / Pukul, B / ○ (Right) = Paw / Beast, A / × (Bottom) = Kick / Tendang
+        controls.add(new Control("Y", "Y", LiquidGlassTheme.ICON_SHIELD, LiquidGlassTheme.PS_TRIANGLE, "Guard", 0, 0, AN_Y,
+                0.845f, 0.485f, 0.072f, false, false, true, false, false));
+        controls.add(new Control("X", "X", LiquidGlassTheme.ICON_PUNCH, LiquidGlassTheme.PS_SQUARE, "Punch", -1, 0, AN_X,
+                0.772f, 0.635f, 0.072f, false, false, true, false, false));
+        controls.add(new Control("B", "B", LiquidGlassTheme.ICON_BEAST, LiquidGlassTheme.PS_CIRCLE, "Beast", 1, 0, AN_B,
+                0.918f, 0.635f, 0.072f, false, false, true, false, false));
+        controls.add(new Control("A", "A", LiquidGlassTheme.ICON_KICK, LiquidGlassTheme.PS_CROSS, "Kick", 2, 0, AN_A,
+                0.845f, 0.785f, 0.072f, false, false, true, false, false));
 
         // Optional Fighting Macros (hidden by default for pure minimalist look)
-        controls.add(new Control("MACRO_B", "B+", LiquidGlassTheme.ICON_NONE, "Beast+", 0, 0, AN_B | AN_X,
-                0.715f, 0.440f, 0.040f, true, false, true));
-        controls.add(new Control("MACRO_T", "TH", LiquidGlassTheme.ICON_NONE, "Throw", 0, 0, AN_A | AN_X,
-                0.715f, 0.540f, 0.040f, true, false, true));
+        controls.add(new Control("MACRO_B", "B+", LiquidGlassTheme.ICON_NONE, LiquidGlassTheme.PS_NONE, "Beast+", 0, 0, AN_B | AN_X,
+                0.705f, 0.395f, 0.040f, true, false, true, false, true));
+        controls.add(new Control("MACRO_T", "TH", LiquidGlassTheme.ICON_NONE, LiquidGlassTheme.PS_NONE, "Throw", 0, 0, AN_A | AN_X,
+                0.705f, 0.495f, 0.040f, true, false, true, false, true));
     }
 
     public void applySettings(SettingsStore s) {
@@ -251,8 +259,8 @@ public class LiquidGlassPadView extends View {
 
     private void getBarBounds(RectF out) {
         float cx = barFx * getWidth(), cy = barFy * getHeight();
-        float h = barFr * getHeight() * 1.75f;
-        float w = h * 5.2f;
+        float h = barFr * getHeight() * 1.68f;
+        float w = h * 3.85f;
         out.set(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f);
     }
 
@@ -368,11 +376,14 @@ public class LiquidGlassPadView extends View {
     }
 
     private void onDown(int pid, float x, float y) {
-        // Bottom-center split capsule: [ ≡ Menu | ▸ Start ]
+        // Bottom-center minimalist circular icon trio: [ — Select ] [ ⚙ Menu ] [ ▸ Start ]
         getBarBounds(rect);
-        if (x >= rect.left - 12 && x <= rect.right + 12 && y >= rect.top - 12 && y <= rect.bottom + 12) {
+        if (x >= rect.left - 14 && x <= rect.right + 14 && y >= rect.top - 14 && y <= rect.bottom + 14) {
             if (settings.hapticTouch) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            if (x < rect.centerX()) {
+            float third = rect.width() / 3f;
+            if (x < rect.left + third) {
+                backHalfPointer = pid;
+            } else if (x < rect.left + third * 2f) {
                 menuHalfPointer = pid;
                 if (callbacks != null) callbacks.onOpenMenu();
             } else {
@@ -439,6 +450,7 @@ public class LiquidGlassPadView extends View {
     }
 
     private void onUp(int pid) {
+        if (pid == backHalfPointer) backHalfPointer = -1;
         if (pid == menuHalfPointer) menuHalfPointer = -1;
         if (pid == startHalfPointer) startHalfPointer = -1;
         for (Control k : controls) {
@@ -460,6 +472,7 @@ public class LiquidGlassPadView extends View {
     }
 
     public void releaseAllInputs() {
+        backHalfPointer = -1;
         menuHalfPointer = -1;
         startHalfPointer = -1;
         for (Control k : controls) k.pointerId = -1;
@@ -520,7 +533,9 @@ public class LiquidGlassPadView extends View {
     }
 
     private void pushToNative() {
-        int buttons = dpadDirMask | (startHalfPointer != -1 ? BTN_START : 0);
+        int buttons = dpadDirMask
+                | (startHalfPointer != -1 ? BTN_START : 0)
+                | (backHalfPointer != -1 ? BTN_BACK : 0);
         int analog = 0;
         for (Control k : controls) {
             if (k.pointerId != -1) {
@@ -585,13 +600,13 @@ public class LiquidGlassPadView extends View {
                     rstickPointer != -1, editMode && "RSTICK".equals(selectedId), opacity);
         }
 
-        // 4. Bottom-center minimalist split bar: [ ≡ Menu | ▸ Start ]
+        // 4. Bottom-center minimalist circular icon trio: [ — Select ] [ ⚙ Menu ] [ ▸ Start ]
         getBarBounds(rect);
-        LiquidGlassTheme.drawMinimalSplitPill(c, rect, "\u2630  Menu", "\u25B8  Start",
-                menuHalfPointer != -1, startHalfPointer != -1,
+        LiquidGlassTheme.drawMinimalBottomBar(c, rect,
+                backHalfPointer != -1, menuHalfPointer != -1, startHalfPointer != -1,
                 editMode && "BAR".equals(selectedId), opacity);
 
-        // 5. Shoulder pills & face circles
+        // 5. PS4 shoulder triggers/pills & face circles
         for (Control k : controls) {
             if (!isControlVisible(k)) continue;
             boolean pressed = k.pointerId != -1;
@@ -599,11 +614,12 @@ public class LiquidGlassPadView extends View {
             getControlBounds(k, rect);
             if (k.shoulderPill) {
                 LiquidGlassTheme.drawMinimalShoulderPill(c, rect, k.badge,
-                        (settings.showButtonHints && !k.hint.isEmpty()) ? k.hint : "", pressed, sel, opacity);
+                        (settings.showButtonHints && !k.hint.isEmpty()) ? k.hint : "",
+                        k.isTrigger, k.isRightSide, pressed, sel, opacity);
             } else {
                 float r = rect.width() * 0.5f * (pressed ? 0.94f : 1.0f);
                 LiquidGlassTheme.drawMinimalCircle(c, rect.centerX(), rect.centerY(), r,
-                        k.badge, k.iconType, settings.showButtonHints ? k.hint : null, k.hintSide,
+                        k.badge, k.iconType, k.psSymbol, settings.showButtonHints ? k.hint : null, k.hintSide,
                         pressed, sel, opacity);
             }
         }

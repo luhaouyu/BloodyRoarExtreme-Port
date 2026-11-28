@@ -324,7 +324,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
             addToggleRow("Floating Left Stick", () -> settings.floatingStick, v -> settings.floatingStick = v);
             addToggleRow("Show Right Stick (RS)", () -> settings.showRightStick, v -> settings.showRightStick = v);
             addToggleRow("Show Action Labels", () -> settings.showButtonHints, v -> settings.showButtonHints = v);
-            addToggleRow("Show LB / RB Shoulder Pills", () -> settings.showBlackWhite, v -> settings.showBlackWhite = v);
+            addToggleRow("Show L1 / R1 Shoulder Buttons", () -> settings.showBlackWhite, v -> settings.showBlackWhite = v);
             addToggleRow("Show Fighting Macros (B+ / Throw)", () -> settings.showFightingMacros, v -> settings.showFightingMacros = v);
             addOptionRow("Overlay Opacity", () -> settings.buttonOpacity + "%", dir -> {
                 int step = (dir < 0) ? -10 : 10;

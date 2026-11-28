@@ -597,39 +597,45 @@ void ReplaceOnce(std::string& src, const std::string& from, const std::string& t
     if (at != std::string::npos) src.replace(at, from.size(), to);
 }
 
-// the game's 2D layer leaves oPos.w at 0: screen space, drawn with w = 1 as XYZRHW is
+// the game's 2D layer may leave oPos.w at 0: treat as w = 1 like XYZRHW.
+// Apply ext.x (4:3 / display_aspect) to both 3D and 2D main-frame draws:
+//  - 3D perspective shaders reconstruct true Hor+ clip space (clip.x * ext.x, clip.y, clip.z, clip.w)
+//    so fighters/arenas are never horizontally stretched ("gepeng") in 16:9 or Fill widescreen
+//  - 2D HUD/menus keep proper 4:3 proportions centered in the frame
+//  - Full-screen fades and RT post-process passes pass ext.x = 1.0 to span the full width
 std::string VertexProgram(const VertexShader& vs, uint16_t regs, uint64_t decode) {
     std::string src = VertexProgramHlsl(vs.program, regs, decode);
-    // flat: screen space (w 0) or an orthographic 2D projection (w 1, the text); the cameras' near plane is at 100
     ReplaceOnce(src, "    p.w = magclamp(p.w);\n",
-                "    bool flat = p.w == 0 || p.w == 1;\n    p.w = p.w == 0 ? 1 : magclamp(p.w);\n");
-    ReplaceOnce(src, kClipX, "    q.x = (p.x * 2 / surf.x - 1) * (flat && ext.x > 0 ? ext.x : 1);\n");
+                "    p.w = p.w == 0 ? 1 : magclamp(p.w);\n");
+    ReplaceOnce(src, kClipX, "    q.x = (p.x * 2 / surf.x - 1) * (ext.x > 0 ? ext.x : 1);\n");
     return src;
 }
 
-// 2D in the game's frame shown wider than 4:3, which its cameras fill (src/game/game.cpp's WidenAspect): drawn at
-// 4:3 in the middle, as made, instead of stretched. A draw across the whole width, a fade or a glow's blend back,
-// still covers it, and so does a program reading a target, a full screen pass. 1 for no change
+// Compute horizontal aspect scale (4:3 / display_aspect) for main-frame draws when displayed wider than 4:3.
+// Keeps both 3D cameras (true Hor+ widescreen) and 2D UI unstretched, while untextured full-screen fades and
+// render-target post-process passes keep 1.0 so they cover the full widescreen frame.
 float Flatten(const Assembled& a, const DrawTextures& stages, bool prog, uint32_t w, uint32_t h, uint32_t frame_w,
               uint32_t frame_h, float aspect) {
     bool wide = br::config::Current().aspect_mode != 0 && aspect > 1.38f;
     if (!wide || w != frame_w || h != frame_h || !(a.regs & 1)) return 1.0f;
-    if (prog && (stages.rt[0] || stages.rt[1] || stages.rt[2] || stages.rt[3])) return 1.0f;
-    // a program's inputs are not screen positions: its draws are told apart in the shader
-    if (prog) return 4.0f / 3.0f / aspect;
-    const VertexElement& e = a.elements[0];
-    const VertexBuffer& vb = a.buffers[e.buffer];
-    bool floats = e.format == DXGI_FORMAT_R32G32B32A32_FLOAT || e.format == DXGI_FORMAT_R32G32B32_FLOAT ||
-                  e.format == DXGI_FORMAT_R32G32_FLOAT;
-    if (floats && vb.src && vb.stride && a.vertex_count && uint64_t(a.vertex_count) * vb.stride <= vb.bytes) {
-        float lo = 1e9f, hi = -1e9f;
-        for (uint32_t v = 0; v < a.vertex_count; v++) {
-            float x;
-            std::memcpy(&x, vb.src + size_t(v) * vb.stride + e.offset, sizeof(x));
-            lo = std::min(lo, x);
-            hi = std::max(hi, x);
+    if (stages.rt[0] || stages.rt[1] || stages.rt[2] || stages.rt[3]) return 1.0f;
+    bool any_tex = stages.info[0].kind != kTexNone || stages.info[1].kind != kTexNone ||
+                   stages.info[2].kind != kTexNone || stages.info[3].kind != kTexNone;
+    if (!any_tex && (!prog || a.vertex_count <= 6)) {
+        const VertexElement& e = a.elements[0];
+        const VertexBuffer& vb = a.buffers[e.buffer];
+        bool floats = e.format == DXGI_FORMAT_R32G32B32A32_FLOAT || e.format == DXGI_FORMAT_R32G32B32_FLOAT ||
+                      e.format == DXGI_FORMAT_R32G32_FLOAT;
+        if (floats && vb.src && vb.stride && a.vertex_count && uint64_t(a.vertex_count) * vb.stride <= vb.bytes) {
+            float lo = 1e9f, hi = -1e9f;
+            for (uint32_t v = 0; v < a.vertex_count; v++) {
+                float x;
+                std::memcpy(&x, vb.src + size_t(v) * vb.stride + e.offset, sizeof(x));
+                lo = std::min(lo, x);
+                hi = std::max(hi, x);
+            }
+            if (hi - lo >= float(w) * 0.9f) return 1.0f;
         }
-        if (hi - lo >= float(w) * 0.9f) return 1.0f;
     }
     return 4.0f / 3.0f / aspect;
 }
@@ -914,13 +920,13 @@ constexpr size_t kTsProjection = 3;
 constexpr size_t kTsTexture0 = 16;
 constexpr size_t kTsWorld = 256;
 
-void FillTransformConstants(const State& s, GuestExtent size, DrawConstants& c) {
+void FillTransformConstants(const State& s, GuestExtent size, DrawConstants& c, float aspect_scale) {
     float wv[16], wvp[16];
     MatMul(s.transforms[kTsWorld].data(), s.transforms[kTsView].data(), wv);
     MatMul(wv, s.transforms[kTsProjection].data(), wvp);
     const auto& v = s.viewport;
-    float sx = float(v.w) / size.w, sy = float(v.h) / size.h;
-    float ox = (2.0f * v.x + v.w) / size.w - 1, oy = 1 - (2.0f * v.y + v.h) / size.h;
+    float sx = (float(v.w) / size.w) * aspect_scale, sy = float(v.h) / size.h;
+    float ox = ((2.0f * v.x + v.w) / size.w - 1) * aspect_scale, oy = 1 - (2.0f * v.y + v.h) / size.h;
     float vpm[16] = {sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, v.max_z - v.min_z, 0, ox, oy, v.min_z, 1};
     float full[16];
     MatMul(wvp, vpm, full);
@@ -2638,7 +2644,22 @@ void VulkanBackend::UploadTarget(Target& t, const Surface& s) {
     Image tex;
     if (!PixelImage(tex, px, pitch, d.width, d.height)) return;
     float uv[4] = {0, 0, 1, 1};
-    Blit(t.img, {{0, 0}, {t.w, t.h}}, tex, uv, {.alpha = true, .over = over});
+    VkRect2D dst_rect = {{0, 0}, {t.w, t.h}};
+    // Keep full-frame CPU uploads (e.g., WMV FMV overlays & splash images) properly proportioned 4:3 in widescreen
+    float display_aspect = CurrentDisplayAspect();
+    if (!over && d.width == guest_w_ && d.height == guest_h_ &&
+        br::config::Current().aspect_mode != 0 && display_aspect > 1.38f) {
+        float narrow = 4.0f / 3.0f / display_aspect;
+        uint32_t dst_w = std::clamp<uint32_t>(uint32_t(std::lround(float(t.w) * narrow)), 1u, t.w);
+        int32_t pad_x = int32_t(t.w - dst_w) / 2;
+        EndRender();
+        Transition(t.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkClearColorValue black{};
+        VkImageSubresourceRange clr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(Cb(), t.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &clr);
+        dst_rect = {{pad_x, 0}, {dst_w, t.h}};
+    }
+    Blit(t.img, dst_rect, tex, uv, {.alpha = true, .over = over});
     Retire(tex);
     t.epoch = DirtyEpoch(t.data);
     t.sig = MemSig(t.data, t.bytes);
@@ -3068,12 +3089,12 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     FillFogConstants(s, c);
     FillCombinerConstants(s, c);
     FillTextureConstants(s, stages, c);
+    c.ext[0] = Flatten(a, stages, sh.prog, size.w, size.h, guest_w_, guest_h_, display_aspect);
     if (sh.fixed_transform) {
-        FillTransformConstants(s, size, c);
+        FillTransformConstants(s, size, c, c.ext[0] > 0.0f ? c.ext[0] : 1.0f);
         FillLightConstants(s, sh.fk, c);
     }
     std::memcpy(c.vattr, s.vattr.data(), sizeof(c.vattr));
-    c.ext[0] = Flatten(a, stages, sh.prog, size.w, size.h, guest_w_, guest_h_, display_aspect);
     VkDeviceSize vc_off = 0;
     if (!sh.prog) {
         // Fixed-function vertex shaders don't read b0 (s.vsc): avoid copying 3KB into uncached upload RAM!
@@ -3145,12 +3166,23 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     float W = float(bt.w), H = float(bt.h);
     SetViewport(0, 0, W, H);
     float sc = W / size.w;
-    int32_t x0 = int32_t(s.viewport.x * sc), y0 = int32_t(s.viewport.y * sc);
-    int32_t x1 = int32_t((s.viewport.x + s.viewport.w) * sc), y1 = int32_t((s.viewport.y + s.viewport.h) * sc);
+    auto map_x = [&](float gx) -> int32_t {
+        if (c.ext[0] > 0.0f && c.ext[0] < 0.999f) {
+            float half = float(size.w) * 0.5f;
+            return int32_t(std::lround((half + (gx - half) * c.ext[0]) * sc));
+        }
+        return int32_t(gx * sc);
+    };
+    bool full_vp_x = (s.viewport.x == 0 && s.viewport.w >= size.w);
+    int32_t x0 = full_vp_x ? 0 : map_x(float(s.viewport.x));
+    int32_t y0 = int32_t(s.viewport.y * sc);
+    int32_t x1 = full_vp_x ? int32_t(W) : map_x(float(s.viewport.x + s.viewport.w));
+    int32_t y1 = int32_t((s.viewport.y + s.viewport.h) * sc);
     if (s.scissor_count) {
-        x0 = std::max(x0, int32_t(s.scissors[0] * sc));
+        bool full_sc_x = (s.scissors[0] <= 0 && s.scissors[2] >= int32_t(size.w));
+        x0 = std::max(x0, full_sc_x ? 0 : map_x(float(s.scissors[0])));
         y0 = std::max(y0, int32_t(s.scissors[1] * sc));
-        x1 = std::min(x1, int32_t(s.scissors[2] * sc));
+        x1 = std::min(x1, full_sc_x ? int32_t(W) : map_x(float(s.scissors[2])));
         y1 = std::min(y1, int32_t(s.scissors[3] * sc));
     }
     SetScissor(std::clamp(x0, 0, int32_t(W)), std::clamp(y0, 0, int32_t(H)), std::clamp(x1, 0, int32_t(W)),
