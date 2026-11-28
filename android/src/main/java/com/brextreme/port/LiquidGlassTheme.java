@@ -36,11 +36,17 @@ public final class LiquidGlassTheme {
         return (rgb & 0x00FFFFFF) | (a << 24);
     }
 
+    public static final int ICON_NONE = 0;
+    public static final int ICON_SHIELD = 1; // Y = Guard (Tameng)
+    public static final int ICON_PUNCH = 2;  // X = Punch
+    public static final int ICON_KICK = 3;   // A = Kick (Tendang)
+    public static final int ICON_BEAST = 4;  // B = Beast
+
     /**
-     * Minimalist dark translucent circular button with crisp hairline rim (face buttons A/B/X/Y).
+     * Minimalist dark translucent circular button with crisp hairline rim & vector icon (A/B/X/Y).
      */
     public static void drawMinimalCircle(Canvas c, float cx, float cy, float r,
-                                         String mainText, String subHint, int hintSide,
+                                         String mainText, int iconType, String subHint, int hintSide,
                                          boolean pressed, boolean selectedForEdit, float opacity) {
         // Outer soft halo when pressed
         if (pressed) {
@@ -63,20 +69,25 @@ public final class LiquidGlassTheme {
                 : withAlpha(0xFFFFFF, Math.round((pressed ? 0xEE : 0x62) * opacity)));
         c.drawCircle(cx, cy, r, stroke);
 
-        // Center glyph / label
-        text.setTypeface(Typeface.DEFAULT_BOLD);
-        text.setTextAlign(Paint.Align.CENTER);
-        float ts = r * (mainText.length() > 2 ? 0.56f : 0.78f);
-        text.setTextSize(ts);
-        text.setColor(withAlpha(0xFFFFFF, Math.round((pressed ? 0xFF : 0xE6) * opacity)));
-        c.drawText(mainText, cx, cy + ts * 0.35f, text);
+        // Center vector icon (or letter fallback)
+        int fg = withAlpha(0xFFFFFF, Math.round((pressed ? 0xFF : 0xEA) * opacity));
+        if (iconType != ICON_NONE) {
+            drawActionIcon(c, cx, cy, r * 0.48f, iconType, fg);
+        } else {
+            text.setTypeface(Typeface.DEFAULT_BOLD);
+            text.setTextAlign(Paint.Align.CENTER);
+            float ts = r * (mainText.length() > 2 ? 0.56f : 0.78f);
+            text.setTextSize(ts);
+            text.setColor(fg);
+            c.drawText(mainText, cx, cy + ts * 0.35f, text);
+        }
 
-        // Optional minimalist side hint (like "Throw", "Rush", "Attack", "Jump")
+        // Optional minimalist side hint (e.g. "Guard", "Punch", "Beast", "Kick")
         if (subHint != null && !subHint.isEmpty()) {
             text.setTypeface(Typeface.DEFAULT);
             float hs = r * 0.36f;
             text.setTextSize(hs);
-            text.setColor(withAlpha(0xE2E8F0, Math.round(0xC0 * opacity)));
+            text.setColor(withAlpha(0xE2E8F0, Math.round(0xC4 * opacity)));
             if (hintSide < 0) {
                 text.setTextAlign(Paint.Align.RIGHT);
                 c.drawText(subHint, cx - r * 1.24f, cy + hs * 0.35f, text);
@@ -91,9 +102,72 @@ public final class LiquidGlassTheme {
         }
     }
 
+    private static void drawActionIcon(Canvas c, float cx, float cy, float s, int iconType, int color) {
+        fill.setColor(color);
+        stroke.setColor(color);
+        if (iconType == ICON_SHIELD) {
+            // Minimalist Shield (Logo Tameng)
+            path.reset();
+            path.moveTo(cx, cy - s * 0.96f);
+            path.lineTo(cx + s * 0.84f, cy - s * 0.62f);
+            path.lineTo(cx + s * 0.78f, cy + s * 0.10f);
+            path.quadTo(cx + s * 0.62f, cy + s * 0.72f, cx, cy + s * 1.00f);
+            path.quadTo(cx - s * 0.62f, cy + s * 0.72f, cx - s * 0.78f, cy + s * 0.10f);
+            path.lineTo(cx - s * 0.84f, cy - s * 0.62f);
+            path.close();
+            stroke.setStrokeWidth(Math.max(2f, s * 0.18f));
+            c.drawPath(path, stroke);
+            // Subtle inner vertical shield ridge
+            stroke.setStrokeWidth(Math.max(1.4f, s * 0.11f));
+            c.drawLine(cx, cy - s * 0.74f, cx, cy + s * 0.76f, stroke);
+        } else if (iconType == ICON_PUNCH) {
+            // Minimalist Fist / Punch silhouette
+            tmp.set(cx - s * 0.72f, cy - s * 0.56f, cx + s * 0.72f, cy + s * 0.62f);
+            c.drawRoundRect(tmp, s * 0.30f, s * 0.30f, fill);
+            // Knuckle divider lines (carved in dark)
+            stroke.setColor(0xCC0E1117);
+            stroke.setStrokeWidth(Math.max(1.5f, s * 0.13f));
+            c.drawLine(cx - s * 0.28f, cy - s * 0.58f, cx - s * 0.28f, cy - s * 0.04f, stroke);
+            c.drawLine(cx + s * 0.02f, cy - s * 0.58f, cx + s * 0.02f, cy - s * 0.04f, stroke);
+            c.drawLine(cx + s * 0.32f, cy - s * 0.58f, cx + s * 0.32f, cy - s * 0.04f, stroke);
+            // Thumb tuck crease
+            c.drawLine(cx - s * 0.42f, cy + s * 0.10f, cx + s * 0.34f, cy + s * 0.10f, stroke);
+        } else if (iconType == ICON_KICK) {
+            // Minimalist Martial-Arts Kick / Foot Strike
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            stroke.setStrokeWidth(Math.max(2.6f, s * 0.28f));
+            path.reset();
+            // Leg sweeping up-right into kick
+            path.moveTo(cx - s * 0.72f, cy + s * 0.62f);
+            path.lineTo(cx - s * 0.10f, cy + s * 0.08f);
+            path.lineTo(cx + s * 0.72f, cy - s * 0.30f);
+            // Foot tip
+            path.lineTo(cx + s * 0.52f, cy - s * 0.64f);
+            c.drawPath(path, stroke);
+            // Crisp impact motion lines
+            stroke.setStrokeWidth(Math.max(1.4f, s * 0.12f));
+            c.drawLine(cx - s * 0.58f, cy - s * 0.34f, cx - s * 0.16f, cy - s * 0.46f, stroke);
+            c.drawLine(cx - s * 0.34f, cy - s * 0.68f, cx + s * 0.02f, cy - s * 0.74f, stroke);
+            stroke.setStrokeCap(Paint.Cap.BUTT);
+            stroke.setStrokeJoin(Paint.Join.MITER);
+        } else if (iconType == ICON_BEAST) {
+            // Minimalist Beast Paw (matching reference UI paw icon)
+            // Main paw pad
+            tmp.set(cx - s * 0.48f, cy - s * 0.02f, cx + s * 0.48f, cy + s * 0.76f);
+            c.drawOval(tmp, fill);
+            // 4 toe pads in arc
+            float tr = s * 0.19f;
+            c.drawCircle(cx - s * 0.56f, cy - s * 0.16f, tr, fill);
+            c.drawCircle(cx - s * 0.22f, cy - s * 0.52f, tr * 1.05f, fill);
+            c.drawCircle(cx + s * 0.22f, cy - s * 0.52f, tr * 1.05f, fill);
+            c.drawCircle(cx + s * 0.56f, cy - s * 0.16f, tr, fill);
+        }
+    }
+
     /**
-     * Minimalist horizontal shoulder/trigger pill matching reference UI:
-     *   [LT]  Guard   /   [LB]  Beast   /   [RT]  Attack   /   [RB]  Special
+     * Minimalist horizontal shoulder/trigger pill.
+     * When label is empty (LT / LB / RT / RB), draws a sleek compact badge-only pill with zero description text.
      */
     public static void drawMinimalShoulderPill(Canvas c, RectF bounds, String badge, String label,
                                                boolean pressed, boolean selectedForEdit, float opacity) {
@@ -110,7 +184,18 @@ public final class LiquidGlassTheme {
                 : withAlpha(0xFFFFFF, Math.round((pressed ? 0xEE : 0x4C) * opacity)));
         c.drawRoundRect(bounds, corner, corner, stroke);
 
-        // Crisp white rounded badge chip on left (e.g. "LT", "LB", "RT", "RB")
+        if (label == null || label.isEmpty()) {
+            // Pure minimalist pill with centered badge text only (no description)
+            float ts = h * 0.46f;
+            text.setTypeface(Typeface.DEFAULT_BOLD);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTextSize(ts);
+            text.setColor(withAlpha(0xFFFFFF, Math.round((pressed ? 0xFF : 0xE6) * opacity)));
+            c.drawText(badge, bounds.centerX(), bounds.centerY() + ts * 0.35f, text);
+            return;
+        }
+
+        // Optional badge + label layout (used only for optional macro pills)
         float pad = h * 0.16f;
         float bw = Math.max(h * 0.88f, h * 0.42f * badge.length());
         float bh = h - pad * 2f;
@@ -123,16 +208,13 @@ public final class LiquidGlassTheme {
         badgeText.setColor(withAlpha(0x0D1117, Math.round(0xF5 * opacity)));
         c.drawText(badge, tmp.centerX(), tmp.centerY() + bts * 0.36f, badgeText);
 
-        // Clean minimalist label on right
-        if (label != null && !label.isEmpty()) {
-            text.setTypeface(Typeface.DEFAULT);
-            text.setTextAlign(Paint.Align.LEFT);
-            float lts = h * 0.40f;
-            text.setTextSize(lts);
-            text.setColor(withAlpha(0xF1F5F9, Math.round((pressed ? 0xFF : 0xD8) * opacity)));
-            c.drawText(label, tmp.right + h * 0.28f, bounds.centerY() + lts * 0.35f, text);
-            text.setTextAlign(Paint.Align.CENTER);
-        }
+        text.setTypeface(Typeface.DEFAULT);
+        text.setTextAlign(Paint.Align.LEFT);
+        float lts = h * 0.40f;
+        text.setTextSize(lts);
+        text.setColor(withAlpha(0xF1F5F9, Math.round((pressed ? 0xFF : 0xD8) * opacity)));
+        c.drawText(label, tmp.right + h * 0.28f, bounds.centerY() + lts * 0.35f, text);
+        text.setTextAlign(Paint.Align.CENTER);
     }
 
     /**

@@ -239,7 +239,7 @@ public class LauncherActivity extends Activity {
         // Secondary compact tiles (Settings + ISO Picker) matching console carousel rhythm
         tileRow.addView(makeSecondaryTile("SETTINGS", "Optimize &\nControls", v -> switchMode(MODE_SETTINGS)));
         tileRow.addView(makeSecondaryTile("ISO", "Select\nGame Image", v -> pickCustomIso()));
-        tileRow.addView(makeSecondaryTile("LOGS", "Vulkan &\nPerf Log", v -> switchMode(MODE_LOGS)));
+        tileRow.addView(makeSecondaryTile("LOGS", "Perf &\nLogs", v -> switchMode(MODE_LOGS)));
 
         col.addView(tileRow, rowLp);
 
@@ -252,7 +252,7 @@ public class LauncherActivity extends Activity {
 
         metaRow.addView(makeMetaCol("Release date", "May 27, 2003"));
         metaRow.addView(makeMetaCol("Genre", "Fighting"));
-        metaRow.addView(makeMetaCol("Renderer", "Native ARM64 \u00B7 Vulkan"));
+        metaRow.addView(makeMetaCol("Backend", "VK"));
         LinearLayout isoCol = makeMetaCol("Profile", "Balanced");
         presetMetaView = (TextView) isoCol.getChildAt(1);
         metaRow.addView(isoCol);
@@ -433,7 +433,7 @@ public class LauncherActivity extends Activity {
             if (level >= 0 && scale > 0) pct = Math.round(level * 100f / scale);
         }
         String bat = pct >= 0 ? ("  \u00B7  " + pct + "%") : "";
-        clockBatteryView.setText("Vulkan  \u00B7  " + time + bat);
+        clockBatteryView.setText("VK  \u00B7  " + time + bat);
     }
 
     @Override

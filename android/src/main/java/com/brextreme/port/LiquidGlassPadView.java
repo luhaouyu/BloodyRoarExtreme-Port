@@ -52,7 +52,8 @@ public class LiquidGlassPadView extends View {
     private static final class Control {
         final String id;
         final String badge;     // For shoulder pills: "LT","LB","RT","RB"; for circles: "A","B","X","Y"
-        final String hint;      // Subtle action label: "Guard", "Beast", "Punch", "Kick", etc.
+        final int iconType;     // Minimalist vector icon for face buttons
+        final String hint;      // Subtle action label (empty for L/R shoulder pills)
         final int hintSide;     // -1 left, 0 top, 1 right (for circle face buttons)
         final int btnMask;
         final int analogMask;
@@ -63,12 +64,13 @@ public class LiquidGlassPadView extends View {
         float fx, fy, fr;
         int pointerId = -1;
 
-        Control(String id, String badge, String hint, int hintSide,
+        Control(String id, String badge, int iconType, String hint, int hintSide,
                 int btnMask, int analogMask,
                 float fx, float fy, float fr,
                 boolean shoulderPill, boolean isBlackWhite, boolean isMacro) {
             this.id = id;
             this.badge = badge;
+            this.iconType = iconType;
             this.hint = hint;
             this.hintSide = hintSide;
             this.btnMask = btnMask;
@@ -134,32 +136,33 @@ public class LiquidGlassPadView extends View {
     private void buildDefaultControls() {
         controls.clear();
 
-        // Top-Left Shoulder Pills (stacked cleanly like reference UI)
-        controls.add(new Control("LT", "LT", "Guard", 0, 0, AN_LT,
-                0.105f, 0.245f, 0.045f, true, false, false));
-        controls.add(new Control("LB", "LB", "Beast", 0, 0, AN_WHITE,
-                0.105f, 0.355f, 0.045f, true, true, false));
+        // Top-Left Shoulder Pills — clean minimalist, NO description text
+        controls.add(new Control("LT", "LT", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_LT,
+                0.085f, 0.245f, 0.044f, true, false, false));
+        controls.add(new Control("LB", "LB", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_WHITE,
+                0.085f, 0.355f, 0.044f, true, true, false));
 
-        // Top-Right Shoulder Pills (stacked cleanly like reference UI)
-        controls.add(new Control("RT", "RT", "Attack", 0, 0, AN_RT,
-                0.895f, 0.245f, 0.045f, true, false, false));
-        controls.add(new Control("RB", "RB", "Special", 0, 0, AN_BLACK,
-                0.895f, 0.355f, 0.045f, true, true, false));
+        // Top-Right Shoulder Pills — clean minimalist, NO description text
+        controls.add(new Control("RT", "RT", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_RT,
+                0.915f, 0.245f, 0.044f, true, false, false));
+        controls.add(new Control("RB", "RB", LiquidGlassTheme.ICON_NONE, "", 0, 0, AN_BLACK,
+                0.915f, 0.355f, 0.044f, true, true, false));
 
-        // Bottom-Right Face Diamond (Bloody Roar Extreme: X=Punch, Y=Kick, B=Beast, A=Guard)
-        controls.add(new Control("Y", "Y", "Kick", 1, 0, AN_Y,
+        // Bottom-Right Face Diamond — Official Bloody Roar: Extreme (Xbox) controls:
+        //   Y = Guard (Logo Tameng), X = Punch, B = Beast, A = Kick (Tendang)
+        controls.add(new Control("Y", "Y", LiquidGlassTheme.ICON_SHIELD, "Guard", 1, 0, AN_Y,
                 0.870f, 0.545f, 0.064f, false, false, false));
-        controls.add(new Control("X", "X", "Punch", -1, 0, AN_X,
+        controls.add(new Control("X", "X", LiquidGlassTheme.ICON_PUNCH, "Punch", -1, 0, AN_X,
                 0.815f, 0.665f, 0.064f, false, false, false));
-        controls.add(new Control("B", "B", "Beast", 1, 0, AN_B,
+        controls.add(new Control("B", "B", LiquidGlassTheme.ICON_BEAST, "Beast", 1, 0, AN_B,
                 0.925f, 0.665f, 0.064f, false, false, false));
-        controls.add(new Control("A", "A", "Guard", 1, 0, AN_A,
+        controls.add(new Control("A", "A", LiquidGlassTheme.ICON_KICK, "Kick", 1, 0, AN_A,
                 0.870f, 0.785f, 0.064f, false, false, false));
 
         // Optional Fighting Macros (hidden by default for pure minimalist look)
-        controls.add(new Control("MACRO_B", "B+", "Beast+", 0, 0, AN_B | AN_X,
+        controls.add(new Control("MACRO_B", "B+", LiquidGlassTheme.ICON_NONE, "Beast+", 0, 0, AN_B | AN_X,
                 0.765f, 0.455f, 0.042f, true, false, true));
-        controls.add(new Control("MACRO_T", "TH", "Throw", 0, 0, AN_A | AN_X,
+        controls.add(new Control("MACRO_T", "TH", LiquidGlassTheme.ICON_NONE, "Throw", 0, 0, AN_A | AN_X,
                 0.765f, 0.555f, 0.042f, true, false, true));
     }
 
@@ -237,8 +240,9 @@ public class LiquidGlassPadView extends View {
         float cx = k.fx * getWidth(), cy = k.fy * getHeight();
         float r = k.fr * getHeight();
         if (k.shoulderPill) {
-            float halfH = r * 0.86f;
-            float halfW = r * (settings.showButtonHints ? 2.55f : 1.45f);
+            boolean hasText = settings.showButtonHints && k.hint != null && !k.hint.isEmpty();
+            float halfH = r * 0.84f;
+            float halfW = r * (hasText ? 2.45f : 1.48f);
             out.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
         } else {
             out.set(cx - r, cy - r, cx + r, cy + r);
@@ -595,11 +599,11 @@ public class LiquidGlassPadView extends View {
             getControlBounds(k, rect);
             if (k.shoulderPill) {
                 LiquidGlassTheme.drawMinimalShoulderPill(c, rect, k.badge,
-                        settings.showButtonHints ? k.hint : "", pressed, sel, opacity);
+                        (settings.showButtonHints && !k.hint.isEmpty()) ? k.hint : "", pressed, sel, opacity);
             } else {
                 float r = rect.width() * 0.5f * (pressed ? 0.94f : 1.0f);
                 LiquidGlassTheme.drawMinimalCircle(c, rect.centerX(), rect.centerY(), r,
-                        k.badge, settings.showButtonHints ? k.hint : null, k.hintSide,
+                        k.badge, k.iconType, settings.showButtonHints ? k.hint : null, k.hintSide,
                         pressed, sel, opacity);
             }
         }
@@ -610,7 +614,7 @@ public class LiquidGlassPadView extends View {
     private void saveLayout() {
         try {
             JSONObject root = new JSONObject();
-            root.put("version", 2);
+            root.put("version", 3);
             root.put("STICK", pack(stickFx, stickFy, stickFr));
             root.put("RSTICK", pack(rstickFx, rstickFy, rstickFr));
             root.put("DPAD", pack(dpadFx, dpadFy, dpadFr));
@@ -643,7 +647,7 @@ public class LiquidGlassPadView extends View {
             }
             JSONObject root = new JSONObject(new String(data, StandardCharsets.UTF_8));
             // Only apply layout v2 (minimalist layout); v1 old layout auto-migrates to new minimalist positions
-            if (root.optInt("version", 1) < 2) return;
+            if (root.optInt("version", 1) < 3) return;
             if (root.has("STICK")) {
                 JSONObject o = root.getJSONObject("STICK");
                 stickFx = (float) o.optDouble("x", stickDefX);

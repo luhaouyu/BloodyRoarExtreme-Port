@@ -251,9 +251,9 @@ public class ConsoleOverlayMenu extends FrameLayout {
         rows.clear();
 
         if (currentTab == TAB_PERFORMANCE) {
-            // Merged Video + Performance Optimization
-            final String[] presets = {"Low-End (30 FPS Full Speed)", "Balanced (Auto No Slow-Mo)", "High-End (60 FPS HD)", "Custom"};
-            addOptionRow("Performance Preset", () -> presets[Math.max(0, Math.min(3, settings.perfPreset))], dir -> {
+            // Merged Video + Performance Optimization (concise minimalist labels)
+            final String[] presets = {"Low-End (30 FPS)", "Balanced", "High-End (60 FPS)", "Custom"};
+            addOptionRow("Preset", () -> presets[Math.max(0, Math.min(3, settings.perfPreset))], dir -> {
                 int cur = settings.perfPreset > 2 ? 0 : settings.perfPreset;
                 int next = (cur + (dir < 0 ? -1 : 1) + 3) % 3;
                 settings.applyPreset(next);
@@ -261,59 +261,55 @@ public class ConsoleOverlayMenu extends FrameLayout {
             });
 
             final int[] fpsVals = {60, 30, 0};
-            addOptionRow("Frame Rate Mode", () -> {
+            addOptionRow("FPS Limit", () -> {
                 if (settings.fpsLimit == 0) return "Unlimited";
-                if (settings.fpsLimit <= 30) return "30 FPS (Full Speed)";
-                return "60 FPS";
+                return settings.fpsLimit + " FPS";
             }, dir -> {
                 int pos = indexOf(fpsVals, settings.fpsLimit, 0);
                 settings.fpsLimit = fpsVals[(pos + (dir == 0 ? 1 : dir) + fpsVals.length) % fpsVals.length];
                 settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });
 
-            addToggleRow("Auto Frame Skip (No Slow-Mo)", () -> settings.frameSkip, v -> {
+            addToggleRow("Auto Frame Skip", () -> settings.frameSkip, v -> {
                 settings.frameSkip = v;
                 settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });
 
             final int[] scales = {50, 75, 100, 125, 150, 200};
-            addOptionRow("Resolution Scale", () -> {
-                if (settings.renderScale == 100) return "100% (480p Native)";
-                if (settings.renderScale == 150) return "150% (720p HD)";
-                if (settings.renderScale == 200) return "200% (960p)";
-                return settings.renderScale + "%";
-            }, dir -> {
+            addOptionRow("Resolution", () -> settings.renderScale + "%", dir -> {
                 int pos = indexOf(scales, settings.renderScale, 2);
                 settings.renderScale = scales[(pos + (dir == 0 ? 1 : dir) + scales.length) % scales.length];
                 settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });
 
-            final String[] aspects = {"4:3 Original", "16:9 Widescreen", "Fill Screen"};
+            final String[] aspects = {"4:3", "16:9", "Fill"};
             addOptionRow("Aspect Ratio", () -> aspects[settings.aspectMode % aspects.length], dir -> {
                 settings.aspectMode = (settings.aspectMode + (dir == 0 ? 1 : dir) + aspects.length) % aspects.length;
             });
 
-            addToggleRow("VSync (Off = Lower Latency)", () -> settings.vsync, v -> {
+            addToggleRow("VSync", () -> settings.vsync, v -> {
                 settings.vsync = v;
                 settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });
 
             final int[] anisoVals = {0, 2, 4, 8, 16};
-            addOptionRow("Anisotropic Filter", () -> settings.anisotropy == 0 ? "Off" : settings.anisotropy + "x", dir -> {
+            addOptionRow("Anisotropic", () -> settings.anisotropy == 0 ? "Off" : settings.anisotropy + "x", dir -> {
                 int pos = indexOf(anisoVals, settings.anisotropy, 1);
                 settings.anisotropy = anisoVals[(pos + (dir == 0 ? 1 : dir) + anisoVals.length) % anisoVals.length];
                 settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });
 
             final String[] filters = {"None", "Sharpen", "Vivid", "CRT"};
-            addOptionRow("Screen Filter", () -> filters[settings.postFilter % filters.length], dir -> {
+            addOptionRow("Filter", () -> filters[settings.postFilter % filters.length], dir -> {
                 settings.postFilter = (settings.postFilter + (dir == 0 ? 1 : dir) + filters.length) % filters.length;
             });
 
-            addToggleRow("FXAA Anti-Aliasing", () -> settings.fxaa, v -> {
+            addToggleRow("FXAA", () -> settings.fxaa, v -> {
                 settings.fxaa = v;
                 settings.perfPreset = SettingsStore.PRESET_CUSTOM;
             });
+
+            addInfoRow("Backend", "VK");
 
         } else if (currentTab == TAB_CONTROLS) {
             if (inGame) {
@@ -357,7 +353,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
                 if (next > 6) next = 1;
                 settings.consoleLanguage = next;
             });
-            addInfoRow("Graphics Backend", "Native ARM64 \u00B7 Vulkan 1.1+");
+            addInfoRow("Backend", "VK");
             addInfoRow("Project Folder", ProjectStorage.projectDir(getContext()).getAbsolutePath());
             addInfoRow("Active Game ISO", ProjectStorage.describeActiveIso(getContext()));
             if (inGame) {
