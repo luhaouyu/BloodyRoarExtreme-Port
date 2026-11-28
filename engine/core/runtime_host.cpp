@@ -89,15 +89,15 @@ void Save() { br::config::Save(); }
 
 void LogSettings() {
     const auto& c = br::config::Current();
-    LOGI("cfg: scale=%u%% aspect=%u fps=%u vsync=%d aniso=%u filter=%u fxaa=%d vol=%u%%",
-         c.render_scale, c.aspect_mode, c.fps_limit, int(c.vsync), c.anisotropy,
-         c.post_filter, int(c.fxaa), c.master_volume);
+    LOGR("cfg: scale=%u%% aspect=%u fps=%u vsync=%d skip=%d aniso=%u filter=%u fxaa=%d vol=%u%%",
+         c.render_scale, c.aspect_mode, c.fps_limit, int(c.vsync), int(c.frame_skip),
+         c.anisotropy, c.post_filter, int(c.fxaa), c.master_volume);
 }
 
 void LogSystem() {
     int w = 0, h = 0;
     br::host::WindowPixels(w, h);
-    LOGI("sys: Android arm64 Vulkan 1.1+ | surface %dx%d | project=%s",
+    LOGR("sys: Android arm64 Vulkan 1.1+ | surface %dx%d | project=%s",
          w, h, br::storage::Paths().project_dir.string().c_str());
     LogSettings();
 }
@@ -151,8 +151,8 @@ bool SkipRenderFrame() {
 void Pace() {
     using clock = std::chrono::steady_clock;
     // Bloody Roar: Extreme is a 60Hz fixed-timestep fighting game (1 logic tick per Swap).
-    // Always pace simulation to 60 ticks/sec so character speed is 100% real-time (never slow-mo),
-    // and use render frameskip when running at 30fps cap OR when a low-end GPU falls behind 60Hz.
+    // Strictly cap simulation at <= 60.0 ticks/sec with zero multi-frame catch-up bursts so
+    // frame skip NEVER runs too fast ("kekencengan"), while keeping 100% real-time speed on low-end chips.
     static auto s_win_start = clock::now();
     static auto s_prev = clock::now();
     static uint32_t s_ticks = 0, s_rendered = 0, s_over = 0;
@@ -163,7 +163,7 @@ void Pace() {
 
     const auto& cfg = br::config::Current();
     const uint32_t cap = cfg.fps_limit;
-    const bool auto_skip = cfg.frame_skip;
+    const bool use_skip = cfg.frame_skip;
     br::host::g_tick_index++;
 
     double sleep_ms = 0;
@@ -171,45 +171,45 @@ void Pace() {
     bool skip_next = false;
 
     if (cap != 0) {
-        // Always target 60Hz game logic ticks (16,667 us/tick) even in 30 FPS mode!
-        constexpr auto kSimPeriod = std::chrono::microseconds(16667);
+        // When frame_skip is ON: pace simulation at exact 60Hz (16,667 us/tick) even in 30 FPS mode.
+        // When frame_skip is OFF: pace directly to the selected cap (60Hz or 30Hz) with zero skipping.
+        const uint32_t sim_hz = use_skip ? 60u : std::clamp(cap, 15u, 60u);
+        const auto sim_period = std::chrono::microseconds(1000000 / sim_hz);
         auto now = clock::now();
         if (!br::host::g_pace_init) {
             br::host::g_next_pace = now;
             br::host::g_pace_init = true;
         }
-        br::host::g_next_pace += kSimPeriod;
+        br::host::g_next_pace += sim_period;
 
         if (br::host::g_next_pace > now) {
-            // Finished early or caught up via frameskip -> sleep until exact 60Hz boundary
+            // Ahead of schedule: sleep to exact tick boundary (strictly prevents fast-forward!)
             std::this_thread::sleep_until(br::host::g_next_pace);
             sleep_ms = std::chrono::duration<double, std::milli>(clock::now() - now).count();
             br::host::g_consec_skips = 0;
         } else {
-            // Overran this tick -> NEVER sleep (fixes the old double-sleep bug!)
+            // Overran this tick -> NEVER sleep, and NEVER accumulate > 1 frame of catch-up debt!
             overran = true;
             auto lag_us = std::chrono::duration_cast<std::chrono::microseconds>(now - br::host::g_next_pace).count();
-            if (lag_us > 80000) {
-                // Big stall (loading screen / background pause): resync clock without burst catch-up
-                br::host::g_next_pace = now;
-                br::host::g_consec_skips = 0;
-            } else if (auto_skip && lag_us >= 3500 && br::host::g_consec_skips < 2) {
-                // Behind real-time on a low-end GPU: skip rendering next frame so CPU logic catches right up to 60Hz
+            if (lag_us > sim_period.count()) {
+                // Clamp debt to at most 1 single frame (16.67ms) so stalls NEVER trigger 3x-5x turbo bursts!
+                br::host::g_next_pace = now - sim_period;
+            }
+            // Smart Auto Frame Skip: only skip at most 1 frame when meaningfully behind (>= 8ms over 16.67ms)
+            if (use_skip && cap > 30 && lag_us >= 8000 && br::host::g_consec_skips == 0) {
                 skip_next = true;
-                br::host::g_consec_skips++;
+                br::host::g_consec_skips = 1;
             } else {
                 br::host::g_consec_skips = 0;
             }
         }
 
-        // In 30 FPS Full-Speed mode: deliberately render every 2nd tick (30fps display, 100% 60Hz fighting speed)
-        if (cap <= 30) {
-            if ((br::host::g_tick_index & 1u) != 0) {
-                skip_next = true;
-            }
+        // In 30 FPS + Frame Skip ON: clean alternating 1:1 skip (30fps display, strict 60.0Hz real-time speed)
+        if (use_skip && cap <= 30) {
+            skip_next = ((br::host::g_tick_index & 1u) != 0);
         }
     } else {
-        // Unlimited FPS: never sleep, never force skip
+        // Unlimited FPS: no limiter sleep, no forced skip
         br::host::g_pace_init = false;
         br::host::g_consec_skips = 0;
         skip_next = false;
@@ -227,9 +227,9 @@ void Pace() {
     s_slept_ms += sleep_ms;
     if (overran) s_over++;
     double span = std::chrono::duration<double>(done - s_win_start).count();
-    if (span >= 1.0) {
-        LOGI("perf: %.1f fps (%.1f ticks/s %.0f%%) cap=%u skip=%d | avg %.1f ms max %.1f ms | sleep %.1f ms | over %u/%u",
-             s_rendered / span, s_ticks / span, (s_ticks / span) * (100.0 / 60.0), cap, int(auto_skip),
+    if (span >= 2.0) {
+        LOGR("perf: %.1f fps (%.1f ticks/s %.0f%%) cap=%u skip=%d scale=%u%% | avg %.1f ms max %.1f ms | sleep %.1f ms | over %u/%u",
+             s_rendered / span, s_ticks / span, (s_ticks / span) * (100.0 / 60.0), cap, int(use_skip), cfg.render_scale,
              s_sum_ms / s_ticks, s_max_ms, s_slept_ms / s_ticks, s_over, s_ticks);
         s_win_start = done;
         s_ticks = s_rendered = s_over = 0;

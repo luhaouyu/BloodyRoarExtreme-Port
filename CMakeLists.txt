@@ -95,9 +95,9 @@ target_compile_options(brextreme PRIVATE
     -fsigned-char
 )
 
-# Force-include bionic/memfd shim on host & SDK sources (not generated partitions)
+# Force-include bionic/memfd shim on host & SDK sources (not generated partitions) with -O3 for ARM64 perf
 set_source_files_properties(${SDK_RUNTIME_SOURCES} ${ENGINE_SOURCES}
-    PROPERTIES COMPILE_OPTIONS "-include;${REPO}/engine/compat/crt_shim.h"
+    PROPERTIES COMPILE_OPTIONS "-include;${REPO}/engine/compat/crt_shim.h;-O3"
 )
 
 set_source_files_properties(${RECOMP_SOURCES}

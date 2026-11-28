@@ -39,7 +39,7 @@ namespace gpu {
 namespace {
 
 constexpr int kFrames = 3;
-constexpr VkDeviceSize kUploadSize = 32ull << 20;  // per frame: vertices, indices, constants, texture staging
+constexpr VkDeviceSize kUploadSize = 16ull << 20;  // per frame: vertices, indices, constants, texture staging (48MB total for low-RAM phones)
 constexpr VkDeviceSize kUboRange = 3072;           // b0 and b1: 192 vertex constants, DrawConstants under it
 constexpr VkDeviceSize kUboAlign = 256;
 constexpr VkFormat kBgra = VK_FORMAT_B8G8R8A8_UNORM;
@@ -513,6 +513,8 @@ struct Tex {
     uint64_t sig = 0;
     uint64_t frame = 0;
     uint64_t palette = 0;
+    uint64_t dirty_epoch = 0;
+    uint32_t stable = 0;  // consecutive unchanged frames (reduces per-frame RAM hashing on low-end chips)
 };
 
 struct PsoKey {
@@ -627,8 +629,9 @@ std::string PointsHlsl(const std::string& src) {
 
 bool UnitTexcoords(const Assembled& a) {
     constexpr float kLo = -1e-4f, kHi = 1.0001f;
-    constexpr uint32_t kSmallDrawVertices = 4096;
-    if (!a.vertices.empty() || !a.vertex_count || a.vertex_count > kSmallDrawVertices) return false;
+    // Only scan small UI/2D quads; scanning 3D character meshes (hundreds/thousands of vertices) per draw wastes CPU
+    const uint32_t limit = a.pretransformed ? 256u : 32u;
+    if (!a.vertices.empty() || !a.vertex_count || a.vertex_count > limit) return false;
     bool any = false;
     for (int r = 0; r < 16; r++) {
         const VertexElement& e = a.elements[size_t(r)];
@@ -660,9 +663,9 @@ uint8_t ShadowDepthKind(uint32_t format) { return format == kFmtD16 || format ==
 
 uint32_t GuestPitch(uint32_t width) { return (width * 4 + 63) & ~63u; }
 
-constexpr uint32_t kSigWholeMax = 65536;
-constexpr uint32_t kSigSamples = 64;
-constexpr uint32_t kSigSampleBytes = 64;
+constexpr uint32_t kSigWholeMax = 4096;
+constexpr uint32_t kSigSamples = 16;
+constexpr uint32_t kSigSampleBytes = 32;
 
 uint64_t MemSig(uint32_t data, uint32_t total) {
     const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(data));
@@ -1211,10 +1214,21 @@ private:
     Frame frames_[kFrames];
     uint64_t frame_ = 0;
 
-    // the rendering under way: its attachments
+    // the rendering under way: its attachments & redundant state-bind caches
     bool rendering_ = false;
     Image* rend_color_ = nullptr;
     Image* rend_depth_ = nullptr;
+    VkPipeline bound_pipe_ = VK_NULL_HANDLE;
+    uint32_t bound_blend_ = 0;
+    uint32_t bound_stencil_ = 0;
+    bool bound_blend_valid_ = false;
+    bool bound_stencil_valid_ = false;
+    // per-frame UBO cache to avoid re-uploading 3KB s.vsc into uncached coherent staging RAM on every draw
+    std::array<std::array<float, 4>, 192> vsc_cache_{};
+    VkDeviceSize vsc_cache_off_ = 0;
+    bool vsc_cache_valid_ = false;
+    VkDeviceSize dummy_vsc_off_ = 0;
+    bool dummy_vsc_valid_ = false;
 
     std::unordered_map<uint64_t, VkShaderModule> modules_;
     std::unordered_map<uint64_t, uint64_t> shader_src_;
@@ -1792,6 +1806,11 @@ void VulkanBackend::Begin() {
     }
     rendering_ = false;
     rend_color_ = rend_depth_ = nullptr;
+    bound_pipe_ = VK_NULL_HANDLE;
+    bound_blend_valid_ = false;
+    bound_stencil_valid_ = false;
+    vsc_cache_valid_ = false;
+    dummy_vsc_valid_ = false;
 }
 
 uint64_t VulkanBackend::Completed() {
@@ -2074,6 +2093,9 @@ void VulkanBackend::EndRender() {
         vkCmdEndRenderPass(Cb());
     rendering_ = false;
     rend_color_ = rend_depth_ = nullptr;
+    bound_pipe_ = VK_NULL_HANDLE;
+    bound_blend_valid_ = false;
+    bound_stencil_valid_ = false;
 }
 
 // the layouts stay the attachment ones throughout, as with dynamic rendering: barriers outside do the transitions.
@@ -2580,6 +2602,7 @@ void VulkanBackend::Blit(Image& dst, const VkRect2D& to, Image& src, const float
     VkDescriptorSet set = Set(views, samplers);
     BeginRender(&dst, nullptr);
     vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    bound_pipe_ = pipe;
     BindSet(set, cb.off, cb.off);
     SetViewport(float(to.offset.x), float(to.offset.y), float(to.extent.width), float(to.extent.height));
     SetScissor(0, 0, int32_t(dst.w), int32_t(dst.h));
@@ -2621,6 +2644,7 @@ bool VulkanBackend::DepthCopy(const State& s) {
     VkDescriptorSet set = Set(views, samplers);
     BeginRender(nullptr, &dst.img);
     vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    bound_pipe_ = pipe;
     BindSet(set, cb.off, cb.off);
     SetViewport(0, 0, float(dst.w), float(dst.h));
     SetScissor(0, 0, int32_t(dst.w), int32_t(dst.h));
@@ -2813,11 +2837,24 @@ VkImageView VulkanBackend::BindGuestTexture(const State& s, int stage, const Tex
     Tex& t = textures_[key];
     if (t.frame != presents_ + 1 || !same || t.palette != palette.hash) {
         t.frame = presents_ + 1;
+        uint64_t de = DirtyEpoch(d.data);
+        bool pal_changed = (t.palette != palette.hash);
+        bool ep_changed = (t.dirty_epoch != de);
         t.palette = palette.hash;
-        uint64_t sig = MemSig(d.data, TotalSize(d)) ^ DirtyEpoch(d.data) ^ palette.hash;
-        if (sig != t.sig || !same) {
-            t.sig = sig;
-            UploadTexture(t, d, fi, static_cast<const uint8_t*>(kernel::HostPtr(d.data)), palette.va ? palette.colours : nullptr);
+        t.dirty_epoch = de;
+        // Static textures unchanged for 3+ frames with unchanged DirtyEpoch are spot-checked every 12 frames
+        // instead of re-hashing megabytes of RAM every frame on low-end memory buses.
+        bool check_mem = !same || pal_changed || ep_changed || t.stable < 3 || ((presents_ + key) % 12 == 0);
+        if (check_mem) {
+            uint64_t sig = MemSig(d.data, TotalSize(d)) ^ de ^ palette.hash;
+            if (sig != t.sig || !same) {
+                t.sig = sig;
+                t.stable = 0;
+                UploadTexture(t, d, fi, static_cast<const uint8_t*>(kernel::HostPtr(d.data)),
+                              palette.va ? palette.colours : nullptr);
+            } else if (t.stable < 16) {
+                t.stable++;
+            }
         }
     }
     Transition(t.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -2909,7 +2946,24 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     // the targets, CPU writes to them first
     Target* rt = EnsureTarget(s.rt, false);
-    Target* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
+    bool want_ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable];
+    Target* ds = want_ds ? EnsureTarget(s.zs, true) : nullptr;
+    // Mobile TBDR optimization: if we are already inside a (color, depth) render pass and this draw has
+    // ZEnable=0 & StencilEnable=0 (e.g. particles/HUD), keep depth attached so we don't break the tile pass
+    // and force a full-screen DRAM flush/reload on Mali/Adreno! (Only skip if depth is being sampled as texture.)
+    if (!ds && rt && rendering_ && rend_color_ == &rt->img && rend_depth_ && s.zs.header) {
+        Target* cur_ds = FindTarget(s.zs, true);
+        if (cur_ds && &cur_ds->img == rend_depth_ && cur_ds->w == rt->w && cur_ds->h == rt->h) {
+            bool zs_sampled = false;
+            for (uint32_t tex_hdr : s.textures) {
+                if (tex_hdr && mem::VirtualFromPhysical(kernel::R32(tex_hdr + 4)) == cur_ds->data) {
+                    zs_sampled = true;
+                    break;
+                }
+            }
+            if (!zs_sampled) ds = cur_ds;
+        }
+    }
     if (rt && ds && (rt->w != ds->w || rt->h != ds->h)) ds = nullptr;
     if (!rt && !ds) return;
     if (rt && LatchCpuWrite(*rt)) UploadTarget(*rt, s.rt);
@@ -2964,7 +3018,24 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     }
     std::memcpy(c.vattr, s.vattr.data(), sizeof(c.vattr));
     c.ext[0] = Flatten(a, stages, sh.prog, size.w, size.h, guest_w_, guest_h_, display_aspect);
-    Alloc vc = Constants(s.vsc.data(), sizeof(s.vsc));
+    VkDeviceSize vc_off = 0;
+    if (!sh.prog) {
+        // Fixed-function vertex shaders don't read b0 (s.vsc): avoid copying 3KB into uncached upload RAM!
+        if (!dummy_vsc_valid_) {
+            Alloc dv = Constants(s.vsc.data(), 16);
+            dummy_vsc_off_ = dv.off;
+            dummy_vsc_valid_ = true;
+        }
+        vc_off = dummy_vsc_off_;
+    } else if (vsc_cache_valid_ && std::memcmp(vsc_cache_.data(), s.vsc.data(), sizeof(s.vsc)) == 0) {
+        vc_off = vsc_cache_off_;
+    } else {
+        Alloc vc = Constants(s.vsc.data(), sizeof(s.vsc));
+        std::memcpy(vsc_cache_.data(), s.vsc.data(), sizeof(s.vsc));
+        vsc_cache_off_ = vc.off;
+        vsc_cache_valid_ = true;
+        vc_off = vc.off;
+    }
     Alloc dc = Constants(&c, sizeof(c));
     VkBuffer vbufs[16];
     VkDeviceSize voffs[16];
@@ -2989,9 +3060,12 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     // the rendering
     BeginRender(draw_rt_ ? &draw_rt_->img : nullptr, draw_ds_ ? &draw_ds_->img : nullptr);
     if (draw_rt_) draw_rt_->drawn = true;
-    if (draw_ds_) draw_ds_->drawn = true;
-    vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-    BindSet(set, vc.off, dc.off);
+    if (draw_ds_ && want_ds) draw_ds_->drawn = true;
+    if (pipe != bound_pipe_) {
+        vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        bound_pipe_ = pipe;
+    }
+    BindSet(set, vc_off, dc.off);
     Target& bt = draw_rt_ ? *draw_rt_ : *draw_ds_;
     float W = float(bt.w), H = float(bt.h);
     SetViewport(0, 0, W, H);
@@ -3006,10 +3080,20 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     }
     SetScissor(std::clamp(x0, 0, int32_t(W)), std::clamp(y0, 0, int32_t(H)), std::clamp(x1, 0, int32_t(W)),
                std::clamp(y1, 0, int32_t(H)));
-    float bf[4];
-    Color(SimpleState(s, kMBlendColor), bf);
-    vkCmdSetBlendConstants(Cb(), bf);
-    vkCmdSetStencilReference(Cb(), VK_STENCIL_FACE_FRONT_AND_BACK, SimpleState(s, kMStencilRef) & 0xFF);
+    uint32_t blend_argb = SimpleState(s, kMBlendColor);
+    if (!bound_blend_valid_ || blend_argb != bound_blend_) {
+        float bf[4];
+        Color(blend_argb, bf);
+        vkCmdSetBlendConstants(Cb(), bf);
+        bound_blend_ = blend_argb;
+        bound_blend_valid_ = true;
+    }
+    uint32_t sref = SimpleState(s, kMStencilRef) & 0xFF;
+    if (!bound_stencil_valid_ || sref != bound_stencil_) {
+        vkCmdSetStencilReference(Cb(), VK_STENCIL_FACE_FRONT_AND_BACK, sref);
+        bound_stencil_ = sref;
+        bound_stencil_valid_ = true;
+    }
     if (a.buffer_count) vkCmdBindVertexBuffers(Cb(), 0, a.buffer_count, vbufs, voffs);
     if (a.index_count) {
         vkCmdBindIndexBuffer(Cb(), ib.buf, ib.off, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
@@ -3381,9 +3465,9 @@ void VulkanBackend::UploadGammaRamp() {
 // thousand of those ran a phone out of memory within minutes (#17)
 void VulkanBackend::ReleaseOldTextures() {
     constexpr uint64_t kSweepEvery = 60;
-    constexpr size_t kTexturesKept = 1024;  // a phone has less memory than a PC: fewer kept
-    constexpr uint64_t kIdleFrames = 600;
-    constexpr VkDeviceSize kTextureBytes = 384ull << 20;
+    constexpr size_t kTexturesKept = 768;  // low-RAM mobile friendly cache cap
+    constexpr uint64_t kIdleFrames = 480;
+    constexpr VkDeviceSize kTextureBytes = 256ull << 20;
     if (presents_ % kSweepEvery != 0) return;
     VkDeviceSize bytes = 0;
     for (const auto& [key, t] : textures_) bytes += t.img.mem.size;
