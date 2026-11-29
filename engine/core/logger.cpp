@@ -116,7 +116,7 @@ void ClearLogs() {
 
 }  // namespace br::logger
 
-// Implement SDK logx:: interface so all SDK runtime & kernel logs automatically flow into /storage/emulated/0/Project/
+// Implement SDK logx:: interface so all SDK runtime & kernel logs automatically flow into /storage/emulated/0/BloodyRoar/
 namespace logx {
 
 void Init(const std::string& dir, const std::string& prefix, bool /*append*/) {

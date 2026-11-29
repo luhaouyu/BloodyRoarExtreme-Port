@@ -29,7 +29,7 @@ std::atomic<bool> g_running{true};
 int SDL_main(int /*argc*/, char** /*argv*/) {
     // Fallback storage init if JNI wasn't called yet
     if (br::storage::Paths().project_dir.empty()) {
-        br::storage::Configure("/storage/emulated/0/Project", "/storage/emulated/0/Project", "");
+        br::storage::Configure("/storage/emulated/0/BloodyRoar", "/storage/emulated/0/BloodyRoar", "");
         br::logger::Initialize(br::storage::Paths().project_dir);
         br::config::SetConfigDir(br::storage::Paths().config_dir);
         br::config::Load();

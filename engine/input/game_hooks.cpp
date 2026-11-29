@@ -18,7 +18,7 @@ const GameInfo kGame = {
     "bloodyroar",
     "settings.toml",
     L"",
-    L"Place Bloody Roar - Extreme (USA).iso in /storage/emulated/0/Project/",
+    L"Place Bloody Roar - Extreme (USA).iso in /storage/emulated/0/BloodyRoar/",
     {{"default.xbe", "BloodyRoarExtreme"}},
     {},
     nullptr,  // load

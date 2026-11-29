@@ -4,8 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * Persistent user settings model shared between LauncherActivity, ConsoleOverlayMenu,
- * LiquidGlassPadView, and native libbrextreme.so.
+ * Persistent user settings model shared between ConsoleOverlayMenu,
+ * LiquidGlassPadView, GameActivity, and native libbrextreme.so.
  */
 public final class SettingsStore {
     private static final String PREFS = "brextreme_settings";
@@ -37,6 +37,12 @@ public final class SettingsStore {
     public boolean showRightStick = false;     // Optional RS Camera stick
     public boolean showButtonHints = true;     // Clean minimalist action labels (Guard, Beast, Attack, etc.)
 
+    // Button macros: how many times a single press is repeated (1 = normal press, max 5)
+    public int macroA = 1;
+    public int macroB = 1;
+    public int macroX = 1;
+    public int macroY = 1;
+
     // Audio
     public int masterVolume = 100;      // 0..100
     public boolean muted = false;
@@ -46,6 +52,15 @@ public final class SettingsStore {
     public int consoleLanguage = 1;     // 1=EN, 2=JA, 3=DE, 4=FR, 5=ES, 6=IT
     public boolean showFpsHud = true;
     public boolean verboseLog = false;
+
+    /** Repeat count for a virtual face button id (A/B/X/Y). 1 means no macro. */
+    public int macroCountForButton(String id) {
+        if ("A".equals(id)) return macroA;
+        if ("B".equals(id)) return macroB;
+        if ("X".equals(id)) return macroX;
+        if ("Y".equals(id)) return macroY;
+        return 1;
+    }
 
     public void applyPreset(int preset) {
         this.perfPreset = preset;
@@ -98,6 +113,10 @@ public final class SettingsStore {
         s.showFightingMacros = p.getBoolean("showFightingMacros", false);
         s.showRightStick = p.getBoolean("showRightStick", false);
         s.showButtonHints = p.getBoolean("showButtonHints", true);
+        s.macroA = clampMacro(p.getInt("macroA", 1));
+        s.macroB = clampMacro(p.getInt("macroB", 1));
+        s.macroX = clampMacro(p.getInt("macroX", 1));
+        s.macroY = clampMacro(p.getInt("macroY", 1));
 
         s.masterVolume = p.getInt("masterVolume", 100);
         s.muted = p.getBoolean("muted", false);
@@ -107,6 +126,10 @@ public final class SettingsStore {
         s.showFpsHud = p.getBoolean("showFpsHud", true);
         s.verboseLog = p.getBoolean("verboseLog", false);
         return s;
+    }
+
+    private static int clampMacro(int v) {
+        return Math.max(1, Math.min(5, v));
     }
 
     public void save(Context ctx) {
@@ -129,6 +152,10 @@ public final class SettingsStore {
                 .putBoolean("showFightingMacros", showFightingMacros)
                 .putBoolean("showRightStick", showRightStick)
                 .putBoolean("showButtonHints", showButtonHints)
+                .putInt("macroA", clampMacro(macroA))
+                .putInt("macroB", clampMacro(macroB))
+                .putInt("macroX", clampMacro(macroX))
+                .putInt("macroY", clampMacro(macroY))
                 .putInt("masterVolume", masterVolume)
                 .putBoolean("muted", muted)
                 .putInt("audioLatency", audioLatency)
@@ -147,7 +174,7 @@ public final class SettingsStore {
                     hapticTouch, gamepadRumble, consoleLanguage,
                     showFpsHud, verboseLog);
         } catch (UnsatisfiedLinkError ignored) {
-            // LauncherActivity may modify settings before libbrextreme.so is loaded
+            // libbrextreme.so may not be loaded yet
         }
     }
 }

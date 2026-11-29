@@ -19,8 +19,8 @@ import java.util.List;
 
 /**
  * Minimalist Console Settings & Logs Panel.
- * Shared seamlessly between LauncherActivity (embedded inside the minimalist console dashboard)
- * and GameActivity (centered frosted modal overlay). Supports Touch + Physical Gamepad navigation.
+ * Rendered as a centered frosted modal overlay inside GameActivity.
+ * Supports Touch + Physical Gamepad navigation.
  */
 public class ConsoleOverlayMenu extends FrameLayout {
 
@@ -326,6 +326,13 @@ public class ConsoleOverlayMenu extends FrameLayout {
             addToggleRow("Show Action Labels", () -> settings.showButtonHints, v -> settings.showButtonHints = v);
             addToggleRow("Show L1 / R1 Shoulder Buttons", () -> settings.showBlackWhite, v -> settings.showBlackWhite = v);
             addToggleRow("Show Fighting Macros (B+ / Throw)", () -> settings.showFightingMacros, v -> settings.showFightingMacros = v);
+
+            // Per-button press macros: one tap becomes 2..5 quick presses
+            addOptionRow("Macro A (Kick)", () -> macroLabel(settings.macroA), dir -> settings.macroA = cycleMacro(settings.macroA, dir));
+            addOptionRow("Macro B (Beast)", () -> macroLabel(settings.macroB), dir -> settings.macroB = cycleMacro(settings.macroB, dir));
+            addOptionRow("Macro X (Punch)", () -> macroLabel(settings.macroX), dir -> settings.macroX = cycleMacro(settings.macroX, dir));
+            addOptionRow("Macro Y (Guard)", () -> macroLabel(settings.macroY), dir -> settings.macroY = cycleMacro(settings.macroY, dir));
+
             addOptionRow("Overlay Opacity", () -> settings.buttonOpacity + "%", dir -> {
                 int step = (dir < 0) ? -10 : 10;
                 settings.buttonOpacity = Math.max(30, Math.min(100, settings.buttonOpacity + step));
@@ -393,7 +400,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
         } catch (UnsatisfiedLinkError ignored) {
         }
         File f = ProjectStorage.logFile(getContext());
-        if (!f.exists()) return "No log written yet. Launch the game to create bloodyroar.log in /storage/emulated/0/Project/.";
+        if (!f.exists()) return "No log written yet. Launch the game to create bloodyroar.log in /storage/emulated/0/BloodyRoar/.";
         try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
             long len = raf.length();
             long start = Math.max(0, len - 2400);
@@ -508,6 +515,17 @@ public class ConsoleOverlayMenu extends FrameLayout {
             boolean focused = (i == focusedRow);
             rows.get(i).root.setBackground(LiquidGlassTheme.makeGlassChip(dp(10), focused));
         }
+    }
+
+    private static String macroLabel(int count) {
+        return count <= 1 ? "OFF (1x)" : count + "x";
+    }
+
+    private static int cycleMacro(int current, int dir) {
+        int next = current + (dir == 0 ? 1 : dir);
+        if (next < 1) next = 5;
+        if (next > 5) next = 1;
+        return next;
     }
 
     private static int indexOf(int[] arr, int val, int fallback) {

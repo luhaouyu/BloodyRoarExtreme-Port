@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-ISO_DEFAULT="/storage/emulated/0/Project/Bloody Roar - Extreme (USA).iso"
+ISO_DEFAULT="/storage/emulated/0/BloodyRoar/Bloody Roar - Extreme (USA).iso"
 if [ ! -f assets/default.xbe ]; then
     ISO="${1:-$ISO_DEFAULT}"
     if [ ! -f "$ISO" ]; then

@@ -16,13 +16,14 @@ import java.io.File;
 import java.util.Locale;
 
 /**
- * Manages internal storage under /storage/emulated/0/Project/ so ISO, logs, saves, and configs live together.
- * Supports automatic ISO discovery in /storage/emulated/0/Project/ as well as optional SAF file picking.
+ * Manages internal storage under /storage/emulated/0/BloodyRoar/ so ISO, logs, saves, and configs live together.
+ * Supports automatic ISO discovery in /storage/emulated/0/BloodyRoar/ as well as optional SAF file picking.
  */
 public final class ProjectStorage {
     private static final String PREFS = "brextreme_storage";
     private static final String KEY_CUSTOM_URI = "custom_iso_uri";
-    public static final String DEFAULT_PROJECT_DIR = "/storage/emulated/0/Project";
+    public static final String DEFAULT_PROJECT_DIR = "/storage/emulated/0/BloodyRoar";
+    public static final String LEGACY_PROJECT_DIR = "/storage/emulated/0/Project";
 
     private ProjectStorage() {}
 
@@ -51,8 +52,8 @@ public final class ProjectStorage {
             if (!primary.exists()) primary.mkdirs();
             if (primary.exists() && primary.canWrite()) return primary;
         }
-        File fallback = ctx.getExternalFilesDir("Project");
-        if (fallback == null) fallback = new File(ctx.getFilesDir(), "Project");
+        File fallback = ctx.getExternalFilesDir("BloodyRoar");
+        if (fallback == null) fallback = new File(ctx.getFilesDir(), "BloodyRoar");
         if (!fallback.exists()) fallback.mkdirs();
         return fallback;
     }
@@ -62,6 +63,27 @@ public final class ProjectStorage {
         new File(base, "logs").mkdirs();
         new File(base, "config").mkdirs();
         new File(base, "hdd").mkdirs();
+    }
+
+    /** One-time move of the ISO, saves, config and logs from the old /Project/ folder. */
+    public static void migrateLegacyFolder(Context ctx) {
+        if (!hasAllFilesAccess()) return;
+        File oldDir = new File(LEGACY_PROJECT_DIR);
+        File newDir = projectDir(ctx);
+        if (!oldDir.exists() || oldDir.getAbsolutePath().equals(newDir.getAbsolutePath())) return;
+
+        File[] files = oldDir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            String name = f.getName();
+            boolean isIso = name.toLowerCase(Locale.ROOT).endsWith(".iso")
+                    || name.toLowerCase(Locale.ROOT).endsWith(".xiso");
+            boolean isData = "config".equals(name) || "hdd".equals(name) || "logs".equals(name)
+                    || "bloodyroar.log".equals(name);
+            if (!isIso && !isData) continue;
+            File dst = new File(newDir, name);
+            if (!dst.exists()) f.renameTo(dst);
+        }
     }
 
     public static File logFile(Context ctx) {

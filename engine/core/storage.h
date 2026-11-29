@@ -9,7 +9,7 @@ namespace br::storage {
 inline constexpr const char* kExpectedSha1 = "e58541178170e32ba71babce2c9ccf905bdb4db4";
 
 struct ResolvedPaths {
-    std::filesystem::path project_dir;     // e.g. /storage/emulated/0/Project
+    std::filesystem::path project_dir;     // e.g. /storage/emulated/0/BloodyRoar
     std::filesystem::path internal_dir;    // app files dir fallback
     std::filesystem::path hdd_dir;         // <project_dir>/hdd
     std::filesystem::path config_dir;      // <project_dir>/config

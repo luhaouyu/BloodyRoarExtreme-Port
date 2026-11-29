@@ -83,7 +83,7 @@ bool HasIsoExtension(const fs::path& p) {
 }  // namespace
 
 void Configure(const std::string& project_dir, const std::string& internal_dir, const std::string& custom_iso) {
-    g_paths.project_dir = project_dir.empty() ? fs::path("/storage/emulated/0/Project") : fs::path(project_dir);
+    g_paths.project_dir = project_dir.empty() ? fs::path("/storage/emulated/0/BloodyRoar") : fs::path(project_dir);
     g_paths.internal_dir = internal_dir.empty() ? g_paths.project_dir : fs::path(internal_dir);
     g_paths.hdd_dir = g_paths.project_dir / "hdd";
     g_paths.config_dir = g_paths.project_dir / "config";
@@ -110,7 +110,7 @@ bool MountAndLoadXbe(std::vector<uint8_t>& out_xbe, std::string& out_error) {
         LOGW("storage: custom ISO failed (%s), scanning %s", err.c_str(), g_paths.project_dir.string().c_str());
     }
 
-    // 2. Auto-scan /storage/emulated/0/Project/ for Bloody Roar ISO first, then any .iso
+    // 2. Auto-scan /storage/emulated/0/BloodyRoar/ for Bloody Roar ISO first, then any .iso
     std::error_code ec;
     std::vector<fs::path> candidates;
     for (const auto& entry : fs::directory_iterator(g_paths.project_dir, ec)) {

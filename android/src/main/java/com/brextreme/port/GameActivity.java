@@ -41,6 +41,9 @@ public class GameActivity extends SDLActivity {
     private TextView editLabelView;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Handler macroKeyHandler = new Handler(Looper.getMainLooper());
+    private static final long MACRO_TAP_DOWN_MS = 55;
+    private static final long MACRO_TAP_INTERVAL_MS = 110;
     private boolean hudRunning = false;
 
     @Override
@@ -55,10 +58,19 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        boolean hasStorageAccess = ProjectStorage.hasAllFilesAccess();
+        if (!hasStorageAccess) {
+            ProjectStorage.requestAllFilesAccess(this);
+            android.widget.Toast.makeText(this,
+                    "Grant All files access for /storage/emulated/0/BloodyRoar/, then reopen the app",
+                    android.widget.Toast.LENGTH_LONG).show();
+        } else {
+            ProjectStorage.migrateLegacyFolder(this);
+        }
         ProjectStorage.ensureSubfolders(this);
         settings = SettingsStore.load(this);
 
-        // Open custom SAF ISO fd if user picked one; otherwise native engine auto-scans /storage/emulated/0/Project/
+        // Open custom SAF ISO fd if user picked one; otherwise native engine auto-scans /storage/emulated/0/BloodyRoar/
         String customIsoPath = "";
         Uri customUri = ProjectStorage.savedCustomUri(this);
         if (customUri != null) {
@@ -199,6 +211,7 @@ public class GameActivity extends SDLActivity {
     }
 
     private void toggleOverlay(boolean open) {
+        macroKeyHandler.removeCallbacksAndMessages(null);
         overlayMenu.setVisibility(open ? View.VISIBLE : View.GONE);
         if (open) padView.releaseAllInputs();
         try {
@@ -256,7 +269,31 @@ public class GameActivity extends SDLActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+        int code = event.getKeyCode();
+        int action = event.getAction();
+
+        // Physical face-button macros are disabled while the settings overlay is open so
+        // the same buttons keep working as menu confirm / back controls.
+        if (isMacroFaceKey(code) && overlayMenu != null && overlayMenu.getVisibility() != View.VISIBLE
+                && (padView == null || !padView.isEditMode())) {
+            int repeats = macroCountForFaceKey(code);
+            if (repeats > 1) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    for (int i = 0; i < repeats; i++) {
+                        final int tapIndex = i;
+                        macroKeyHandler.postDelayed(() -> {
+                            dispatchKeyToSuper(KeyEvent.changeAction(event, KeyEvent.ACTION_DOWN));
+                            macroKeyHandler.postDelayed(() ->
+                                    dispatchKeyToSuper(KeyEvent.changeAction(event, KeyEvent.ACTION_UP)),
+                                    MACRO_TAP_DOWN_MS);
+                        }, tapIndex * MACRO_TAP_INTERVAL_MS);
+                    }
+                }
+                return true;
+            }
+        }
+
+        if (action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_BACK) {
             if (padView.isEditMode()) {
                 padView.setEditMode(false);
                 NativeEngine.nativeSetOverlayOpen(false);
@@ -268,9 +305,34 @@ public class GameActivity extends SDLActivity {
         return super.dispatchKeyEvent(event);
     }
 
+    private static boolean isMacroFaceKey(int code) {
+        return code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_BUTTON_B
+                || code == KeyEvent.KEYCODE_BUTTON_X || code == KeyEvent.KEYCODE_BUTTON_Y;
+    }
+
+    private int macroCountForFaceKey(int code) {
+        if (settings == null) return 1;
+        if (code == KeyEvent.KEYCODE_BUTTON_A) return settings.macroA;
+        if (code == KeyEvent.KEYCODE_BUTTON_B) return settings.macroB;
+        if (code == KeyEvent.KEYCODE_BUTTON_X) return settings.macroX;
+        if (code == KeyEvent.KEYCODE_BUTTON_Y) return settings.macroY;
+        return 1;
+    }
+
+    private void dispatchKeyToSuper(KeyEvent ev) {
+        super.dispatchKeyEvent(ev);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (ProjectStorage.hasAllFilesAccess()) ProjectStorage.migrateLegacyFolder(this);
+    }
+
     @Override
     protected void onDestroy() {
         hudRunning = false;
+        macroKeyHandler.removeCallbacksAndMessages(null);
         NativeEngine.setMenuNavListener(null);
         NativeEngine.setRumbleListener(null);
         super.onDestroy();

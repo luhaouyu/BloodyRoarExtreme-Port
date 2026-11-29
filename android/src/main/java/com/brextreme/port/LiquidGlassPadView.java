@@ -3,6 +3,8 @@ package com.brextreme.port;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.RectF;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
@@ -23,7 +25,7 @@ import java.util.List;
  *  - Minimalist bottom-center split capsule ([Menu | Start])
  *  - Clean circular face button diamond (Y / X / B / A) with optional subtle action labels
  *  - Optional Right Stick (RS Camera) & Fighting Macros
- *  - Built-in drag & resize Layout Editor persisted to /storage/emulated/0/Project/config/layout.json
+ *  - Built-in drag & resize Layout Editor persisted to /storage/emulated/0/BloodyRoar/config/layout.json
  */
 public class LiquidGlassPadView extends View {
     // Xbox bitmasks matching sdk/runtime/core/input.h
@@ -66,6 +68,7 @@ public class LiquidGlassPadView extends View {
         final float defX, defY, defR;
         float fx, fy, fr;
         int pointerId = -1;
+        boolean macroPulsing;
 
         Control(String id, String badge, int iconType, int psSymbol, String hint, int hintSide,
                 int btnMask, int analogMask,
@@ -130,6 +133,23 @@ public class LiquidGlassPadView extends View {
     private float dragOffX = 0f, dragOffY = 0f;
 
     private int lastButtons = -1, lastAnalog = -1, lastLx = 0, lastLy = 0, lastRx = 0, lastRy = 0;
+
+    private static final long MACRO_PULSE_MS = 55;
+    private final Handler macroHandler = new Handler(Looper.getMainLooper());
+    private final List<MacroPulse> macroPulses = new ArrayList<>();
+
+    private static final class MacroPulse {
+        final Control control;
+        final int count;
+        int taps;
+        boolean active = true;
+        Runnable step;
+
+        MacroPulse(Control control, int count) {
+            this.control = control;
+            this.count = count;
+        }
+    }
 
     public LiquidGlassPadView(Context ctx, SettingsStore settings, HostCallbacks callbacks) {
         super(ctx);
@@ -395,8 +415,13 @@ public class LiquidGlassPadView extends View {
         // Face & shoulder controls
         for (Control k : controls) {
             if (!isControlVisible(k)) continue;
-            if (k.pointerId == -1 && hitControl(k, x, y)) {
-                k.pointerId = pid;
+            if (k.pointerId == -1 && !k.macroPulsing && hitControl(k, x, y)) {
+                int repeats = settings.macroCountForButton(k.id);
+                if (repeats > 1) {
+                    if (!isMacroPlaying(k)) startMacro(k, repeats);
+                } else {
+                    k.pointerId = pid;
+                }
                 if (settings.hapticTouch) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 return;
             }
@@ -472,6 +497,7 @@ public class LiquidGlassPadView extends View {
     }
 
     public void releaseAllInputs() {
+        cancelMacros();
         backHalfPointer = -1;
         menuHalfPointer = -1;
         startHalfPointer = -1;
@@ -532,13 +558,58 @@ public class LiquidGlassPadView extends View {
         return dx * dx + dy * dy <= r * r;
     }
 
+    private boolean isMacroPlaying(Control k) {
+        for (MacroPulse p : macroPulses) if (p.control == k) return true;
+        return false;
+    }
+
+    private void startMacro(Control k, int count) {
+        MacroPulse p = new MacroPulse(k, count);
+        macroPulses.add(p);
+        scheduleMacroStep(p, true, 0);
+    }
+
+    private void scheduleMacroStep(MacroPulse p, boolean press, long delay) {
+        p.step = () -> {
+            if (!p.active || !macroPulses.contains(p)) return;
+            p.control.macroPulsing = press;
+            pushToNative();
+            invalidate();
+            if (press) {
+                scheduleMacroStep(p, false, MACRO_PULSE_MS);
+            } else {
+                p.taps++;
+                if (p.taps < p.count) {
+                    scheduleMacroStep(p, true, MACRO_PULSE_MS);
+                } else {
+                    p.active = false;
+                    macroPulses.remove(p);
+                    p.control.macroPulsing = false;
+                    pushToNative();
+                    invalidate();
+                }
+            }
+        };
+        if (delay == 0) macroHandler.post(p.step);
+        else macroHandler.postDelayed(p.step, delay);
+    }
+
+    private void cancelMacros() {
+        for (MacroPulse p : macroPulses) {
+            p.active = false;
+            p.control.macroPulsing = false;
+            if (p.step != null) macroHandler.removeCallbacks(p.step);
+        }
+        macroPulses.clear();
+    }
+
     private void pushToNative() {
         int buttons = dpadDirMask
                 | (startHalfPointer != -1 ? BTN_START : 0)
                 | (backHalfPointer != -1 ? BTN_BACK : 0);
         int analog = 0;
         for (Control k : controls) {
-            if (k.pointerId != -1) {
+            if (k.pointerId != -1 || k.macroPulsing) {
                 buttons |= k.btnMask;
                 analog |= k.analogMask;
             }
@@ -609,7 +680,7 @@ public class LiquidGlassPadView extends View {
         // 5. PS4 shoulder triggers/pills & face circles
         for (Control k : controls) {
             if (!isControlVisible(k)) continue;
-            boolean pressed = k.pointerId != -1;
+            boolean pressed = k.pointerId != -1 || k.macroPulsing;
             boolean sel = editMode && k.id.equals(selectedId);
             getControlBounds(k, rect);
             if (k.shoulderPill) {

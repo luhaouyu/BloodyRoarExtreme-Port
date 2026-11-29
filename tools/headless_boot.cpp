@@ -22,7 +22,7 @@ bool IsOverlayActive() { return false; }
 }
 
 int main(int argc, char** argv) {
-    std::string iso_path = argc > 1 ? argv[1] : "/storage/emulated/0/Project/Bloody Roar - Extreme (USA).iso";
+    std::string iso_path = argc > 1 ? argv[1] : "/storage/emulated/0/BloodyRoar/Bloody Roar - Extreme (USA).iso";
     int run_secs = argc > 2 ? std::atoi(argv[2]) : 6;
     std::filesystem::path proj_dir = std::filesystem::path(iso_path).parent_path();
 
