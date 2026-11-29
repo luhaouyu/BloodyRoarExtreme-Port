@@ -60,23 +60,13 @@ jobs:
             exit 1
           fi
 
-      - name: Release keystore (optional)
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Release keystore
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::warning::No KEYSTORE_BASE64 secret — APK will use debug signing."
-            exit 0
-          fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           {
-            echo "BREXTREME_KEYSTORE=$RUNNER_TEMP/release.jks"
-            echo "BREXTREME_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "BREXTREME_KEY_ALIAS=$KEY_ALIAS"
-            echo "BREXTREME_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "BREXTREME_KEYSTORE=$GITHUB_WORKSPACE/ci/release.jks"
+            echo "BREXTREME_KEYSTORE_PASSWORD=brextreme"
+            echo "BREXTREME_KEY_ALIAS=brextreme"
+            echo "BREXTREME_KEY_PASSWORD=brextreme"
           } >> "$GITHUB_ENV"
 
       - name: Determine version
