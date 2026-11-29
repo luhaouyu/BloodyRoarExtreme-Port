@@ -26,8 +26,7 @@ BloodyRoarExtreme-Port/
 └── android/                      # Native Android Liquid Glass frontend (com.brextreme.port)
     └── src/main/java/com/brextreme/port/
         ├── GameActivity.java         # Direct-boot SDL3 Vulkan activity + HUD + overlays + ISO picker
-        ├── LiquidGlassTheme.java     # Liquid Glass button shaders + Realistic 3D Thumbstick renderer
-        ├── LiquidGlassPadView.java   # Full virtual pad (Liquid Glass buttons + 3D stick) & Drag/Resize Editor
+
         ├── ConsoleOverlayMenu.java   # Center overlay (PERFORMANCE/CONTROLS/AUDIO/SYSTEM/LOGS) + Cheat Mode
         ├── ProjectStorage.java       # Unified /storage/emulated/0/BloodyRoar/ ISO, log, config & save manager
         ├── SettingsStore.java        # Persistent settings synced live with native engine
@@ -46,7 +45,7 @@ BloodyRoarExtreme-Port/
 - **Button Macros**:
   - `CONTROLS` tab has `Macro A / B / X / Y` entries: `OFF (1x)` or `2x`–`5x` quick presses per single tap.
   - Works for both on-screen buttons and physical gamepad face buttons (auto-disabled while the overlay is open).
-- **Competitive Cheat Mode 😂**:
+- **Competitive Cheat Mode 😂**: << NOT WORKED
   - `SYSTEM` tab toggle named `Cheat Mode 😂`. When `ON`, the engine forces the game's built-in `CHEATS = ON`, `MAX DIFFICULTY = ON` and `COM STRENGTH = 8` by patching guest memory every frame (turning it off restores the original values).
 - **Direct Boot + Unified Internal Storage (`/storage/emulated/0/BloodyRoar/`)**:
   - The app opens straight into gameplay (no launcher screen); settings stay available in the in-game overlay.
