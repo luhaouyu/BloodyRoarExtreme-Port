@@ -8,6 +8,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Publish a release with this tag (leave empty for a dev build)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -22,7 +27,7 @@ jobs:
     env:
       NDK_VERSION: 28.2.13676358
       CMAKE_VERSION: 3.31.6
-      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '' }}
 
     steps:
       - uses: actions/checkout@v5
@@ -73,7 +78,9 @@ jobs:
         id: version
         run: |
           if [ "$RELEASE" = "true" ]; then
-            name="${GITHUB_REF_NAME#v}"
+            tag="${{ inputs.release_tag }}"
+            name="${tag:-$GITHUB_REF_NAME}"
+            name="${name#v}"
             digits=$(printf '%s' "$name" | tr -cd '0-9' | cut -c1-9)
             code="${digits:-${{ github.run_number }}}"
           else
@@ -96,14 +103,14 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
           target_commitish: ${{ github.sha }}
-          name: Bloody Roar Extreme Android ${{ github.ref_name }}
+          name: Bloody Roar Extreme Android ${{ inputs.release_tag || github.ref_name }}
           body: |
             Native Android ARM64 build of Bloody Roar: Extreme (USA).
 
