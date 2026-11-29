@@ -38,13 +38,6 @@ BloodyRoarExtreme-Port/
 
 ## Features
 
-- **Liquid Glass UI + Realistic 3D Console Thumbstick**:
-  - Every button (`A`, `B`, `X`, `Y`, `BLK`, `WHT`, 8-way `D-Pad`, `LT`, `RT`, `START`, `BACK`, `MENU`, and fighting macros `BEAST+` / `THROW`) is rendered as layered **Liquid Glass** (including Obsidian Dark Liquid Glass for dark/black controls).
-  - The **Analog Stick** is rendered as a **realistic 3D physical console thumbstick** (recessed matte socket, foreshortened 3D shaft, concave rubber dome cap with tactile grip rings & 4 cardinal Xbox nubs, and dynamic shadow/lighting shift).
-  - Built-in **Interactive Layout Editor** (drag to move, adjust size, reset, saved to `/storage/emulated/0/BloodyRoar/config/layout.json`).
-- **Console / Arcade Center Overlay Menu**:
-  - Centered Liquid Glass modal with 5 tabs: **VIDEO**, **CONTROLS**, **AUDIO**, **SYSTEM**, **LOGS**.
-  - Navigable via **Touch** OR **Physical Gamepad** (`D-Pad` move/adjust, `A` confirm, `LB/RB` switch tabs, `B`/`Start` resume).
 - **Button Macros**:
   - `CONTROLS` tab has `Macro A / B / X / Y` entries: `OFF (1x)` or `2x`–`5x` quick presses per single tap.
   - Works for both the on-screen buttons and physical gamepad face buttons (auto-disabled while the settings overlay is open).
