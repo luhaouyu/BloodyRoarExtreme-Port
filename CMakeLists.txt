@@ -56,6 +56,7 @@ list(FILTER SDK_RUNTIME_SOURCES EXCLUDE REGEX
 # Modular Bloody Roar: Extreme host engine
 set(ENGINE_SOURCES
     ${REPO}/engine/core/config.cpp
+    ${REPO}/engine/core/cheats.cpp
     ${REPO}/engine/core/logger.cpp
     ${REPO}/engine/core/storage.cpp
     ${REPO}/engine/core/runtime_host.cpp

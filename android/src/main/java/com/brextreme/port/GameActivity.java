@@ -1,6 +1,8 @@
 package com.brextreme.port;
 
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -42,6 +44,7 @@ public class GameActivity extends SDLActivity {
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Handler macroKeyHandler = new Handler(Looper.getMainLooper());
+    private static final int REQUEST_PICK_ISO = 4401;
     private static final long MACRO_TAP_DOWN_MS = 55;
     private static final long MACRO_TAP_INTERVAL_MS = 110;
     private boolean hudRunning = false;
@@ -67,6 +70,8 @@ public class GameActivity extends SDLActivity {
         } else {
             ProjectStorage.migrateLegacyFolder(this);
         }
+        boolean folderMissing = !ProjectStorage.projectDir(this).exists();
+        boolean hasIso = ProjectStorage.hasUsableIso(this);
         ProjectStorage.ensureSubfolders(this);
         settings = SettingsStore.load(this);
 
@@ -99,6 +104,59 @@ public class GameActivity extends SDLActivity {
         buildOverlays();
         wireNativeCallbacks();
         startHudUpdater();
+
+        if (folderMissing || !hasIso) {
+            final boolean missingFolder = folderMissing;
+            uiHandler.post(() -> showSetupDialog(missingFolder));
+        }
+    }
+
+    private void showSetupDialog(boolean missingFolder) {
+        String path = ProjectStorage.projectDir(this).getAbsolutePath();
+        String message = (missingFolder ? "Folder game belum ada. " : "ISO belum ditemukan. ")
+                + "Letakkan \"Bloody Roar - Extreme (USA).iso\" di:\n" + path
+                + "\n\nAtau tekan PILIH ISO untuk memilih file ISO dari penyimpanan.\n"
+                + "Berikan izin All files access jika diminta, lalu buka ulang aplikasi.";
+        new AlertDialog.Builder(this)
+                .setTitle("Bloody Roar: Extreme \u2014 Instruksi ISO")
+                .setMessage(message)
+                .setCancelable(false)
+                .setPositiveButton("PILIH ISO", (dialog, which) -> pickIso())
+                .setNegativeButton("MENGERTI", null)
+                .setNeutralButton("KELUAR", (dialog, which) -> finish())
+                .show();
+    }
+
+    private void pickIso() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQUEST_PICK_ISO);
+        } catch (Exception ignored) {
+            android.widget.Toast.makeText(this, "Tidak bisa membuka file picker", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_PICK_ISO || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        ProjectStorage.saveCustomUri(this, uri);
+        try {
+            if (safIsoFd != null) safIsoFd.close();
+            safIsoFd = getContentResolver().openFileDescriptor(uri, "r");
+            if (safIsoFd == null) return;
+            String fdPath = "/proc/self/fd/" + safIsoFd.getFd();
+            try {
+                NativeEngine.nativeSetIsoPath(fdPath);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+            android.widget.Toast.makeText(this, "ISO dipilih, memulai game...", android.widget.Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            android.widget.Toast.makeText(this, "Gagal membuka ISO: " + e.getMessage(), android.widget.Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void buildOverlays() {

@@ -19,6 +19,7 @@ struct ResolvedPaths {
 
 void Configure(const std::string& project_dir, const std::string& internal_dir, const std::string& custom_iso);
 const ResolvedPaths& Paths();
+void SetCustomIso(const std::string& custom_iso);
 
 // Locates & mounts Bloody Roar: Extreme ISO (without copying) and extracts default.xbe into memory.
 bool MountAndLoadXbe(std::vector<uint8_t>& out_xbe, std::string& out_error);

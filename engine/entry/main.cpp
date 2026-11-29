@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app/app.h"
+#include "core/cheats.h"
 #include "core/config.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -62,11 +63,36 @@ int SDL_main(int /*argc*/, char** /*argv*/) {
     std::vector<uint8_t> xbe;
     std::string err;
     if (!br::storage::MountAndLoadXbe(xbe, err)) {
-        LOGE("entry: cannot start game: %s", err.c_str());
+        LOGE("entry: cannot start game yet: %s", err.c_str());
+#ifdef __ANDROID__
+        bool warned = false;
+        while (g_running.load(std::memory_order_relaxed)) {
+            SDL_Event wait_ev;
+            while (SDL_PollEvent(&wait_ev)) {
+                if (wait_ev.type == SDL_EVENT_QUIT || wait_ev.type == SDL_EVENT_TERMINATING) {
+                    g_running.store(false);
+                }
+            }
+            if (!g_running.load(std::memory_order_relaxed)) break;
+            if (br::storage::MountAndLoadXbe(xbe, err)) break;
+            if (!warned) {
+                LOGW("entry: waiting for Bloody Roar - Extreme (USA).iso in %s",
+                     br::storage::Paths().project_dir.string().c_str());
+                warned = true;
+            }
+            SDL_Delay(500);
+        }
+        if (!g_running.load(std::memory_order_relaxed)) {
+            SDL_DestroyWindow(win);
+            SDL_Quit();
+            return 1;
+        }
+#else
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Bloody Roar: Extreme", err.c_str(), win);
         SDL_DestroyWindow(win);
         SDL_Quit();
         return 1;
+#endif
     }
 
     if (app::kGame.init) app::kGame.init();
@@ -84,6 +110,7 @@ int SDL_main(int /*argc*/, char** /*argv*/) {
 
     SDL_Event ev;
     while (g_running.load(std::memory_order_relaxed)) {
+        br::cheats::Apply(br::config::Current().cheat_mode);
         while (SDL_PollEvent(&ev)) {
             switch (ev.type) {
                 case SDL_EVENT_QUIT:

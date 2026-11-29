@@ -100,6 +100,8 @@ void Configure(const std::string& project_dir, const std::string& internal_dir, 
 const ResolvedPaths& Paths() { return g_paths; }
 std::string ActiveIsoPath() { return g_active_iso; }
 
+void SetCustomIso(const std::string& custom_iso) { g_paths.custom_iso_path = custom_iso; }
+
 bool MountAndLoadXbe(std::vector<uint8_t>& out_xbe, std::string& out_error) {
     std::string err;
 

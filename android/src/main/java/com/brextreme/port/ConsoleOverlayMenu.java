@@ -352,6 +352,9 @@ public class ConsoleOverlayMenu extends FrameLayout {
             });
 
         } else if (currentTab == TAB_SYSTEM) {
+            addOptionRow("Cheat Mode \uD83D\uDE02", () -> settings.cheatMode ? "ON \uD83D\uDE02" : "OFF", v -> {
+                settings.cheatMode = !settings.cheatMode;
+            });
             addToggleRow("Show Minimal FPS & Speed HUD", () -> settings.showFpsHud, v -> settings.showFpsHud = v);
             final String[] langs = {"", "English", "Japanese", "German", "French", "Spanish", "Italian"};
             addOptionRow("Console Language", () -> langs[Math.max(1, Math.min(6, settings.consoleLanguage))], dir -> {

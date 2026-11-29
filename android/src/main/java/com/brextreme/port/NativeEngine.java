@@ -49,6 +49,8 @@ public final class NativeEngine {
 
     public static native void nativeInitBridge(String projectDir, String internalDir, String customIsoPath);
 
+    public static native void nativeSetIsoPath(String customIsoPath);
+
     public static native void nativeSetTouchPad(int buttons, int analogMask, int lx, int ly, int rx, int ry);
 
     public static native void nativeSetOverlayOpen(boolean open);
@@ -58,7 +60,7 @@ public final class NativeEngine {
             int anisotropy, int postFilter, boolean fxaa,
             int masterVolume, boolean muted, int audioLatency,
             boolean hapticTouch, boolean gamepadRumble, int consoleLang,
-            boolean showFpsHud, boolean verboseLog);
+            boolean showFpsHud, boolean verboseLog, boolean cheatMode);
 
     /** Returns float[4]: { renderFps, frameMs, framesPresented, simFps } */
     public static native float[] nativeGetTelemetry();

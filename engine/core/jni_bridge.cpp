@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 
+#include "core/cheats.h"
 #include "core/config.h"
 #include "core/log.h"
 #include "core/logger.h"
@@ -96,6 +97,13 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeInitBridge(
     LOGI("jni: bridge initialized | project=%s | iso=%s", proj.c_str(), iso.c_str());
 }
 
+JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeSetIsoPath(
+    JNIEnv* env, jclass, jstring jIsoPath) {
+    std::string iso = FromJString(env, jIsoPath);
+    br::storage::SetCustomIso(iso);
+    LOGI("jni: ISO path updated at runtime: %s", iso.c_str());
+}
+
 JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeSetTouchPad(
     JNIEnv*, jclass, jint buttons, jint analogMask, jint lx, jint ly, jint rx, jint ry) {
     br::pad::SetTouchState(uint32_t(buttons), uint32_t(analogMask),
@@ -114,7 +122,7 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeApplyConfig(
     jint anisotropy, jint postFilter, jboolean fxaa,
     jint masterVolume, jboolean muted, jint audioLatency,
     jboolean hapticTouch, jboolean gamepadRumble, jint consoleLang,
-    jboolean showFpsHud, jboolean verboseLog) {
+    jboolean showFpsHud, jboolean verboseLog, jboolean cheatMode) {
     auto& c = br::config::Current();
     c.render_scale = uint32_t(renderScale);
     c.aspect_mode = uint32_t(aspectMode);
@@ -132,8 +140,10 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeApplyConfig(
     c.console_language = uint32_t(consoleLang);
     c.show_fps_hud = (showFpsHud == JNI_TRUE);
     c.verbose_log = (verboseLog == JNI_TRUE);
+    c.cheat_mode = (cheatMode == JNI_TRUE);
 
     br::logger::SetVerbose(c.verbose_log);
+    br::cheats::Apply(c.cheat_mode);
     br::config::Save();
     LOGI("jni: settings updated (scale=%u%%, aspect=%u, fps=%u, vol=%u%%)",
          c.render_scale, c.aspect_mode, c.fps_limit, c.master_volume);

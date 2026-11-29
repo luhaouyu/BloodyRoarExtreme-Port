@@ -52,6 +52,7 @@ public final class SettingsStore {
     public int consoleLanguage = 1;     // 1=EN, 2=JA, 3=DE, 4=FR, 5=ES, 6=IT
     public boolean showFpsHud = true;
     public boolean verboseLog = false;
+    public boolean cheatMode = false;
 
     /** Repeat count for a virtual face button id (A/B/X/Y). 1 means no macro. */
     public int macroCountForButton(String id) {
@@ -125,6 +126,7 @@ public final class SettingsStore {
         s.consoleLanguage = p.getInt("consoleLanguage", 1);
         s.showFpsHud = p.getBoolean("showFpsHud", true);
         s.verboseLog = p.getBoolean("verboseLog", false);
+        s.cheatMode = p.getBoolean("cheatMode", false);
         return s;
     }
 
@@ -162,6 +164,7 @@ public final class SettingsStore {
                 .putInt("consoleLanguage", consoleLanguage)
                 .putBoolean("showFpsHud", showFpsHud)
                 .putBoolean("verboseLog", verboseLog)
+                .putBoolean("cheatMode", cheatMode)
                 .apply();
     }
 
@@ -172,7 +175,7 @@ public final class SettingsStore {
                     anisotropy, postFilter, fxaa,
                     masterVolume, muted, audioLatency,
                     hapticTouch, gamepadRumble, consoleLanguage,
-                    showFpsHud, verboseLog);
+                    showFpsHud, verboseLog, cheatMode);
         } catch (UnsatisfiedLinkError ignored) {
             // libbrextreme.so may not be loaded yet
         }
