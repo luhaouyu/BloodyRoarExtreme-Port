@@ -38,9 +38,7 @@ BloodyRoarExtreme-Port/
 
 ## Features
 
-- **Liquid Glass UI + Realistic 3D Console Thumbstick**:
-  - Buttons (`A`, `B`, `X`, `Y`, `BLK`, `WHT`, 8-way `D-Pad`, `LT`, `RT`, `START`, `BACK`, `MENU`, and fighting macros `BEAST+` / `THROW`) are rendered as layered **Liquid Glass**.
-  - The analog stick is a **realistic 3D physical console thumbstick** (recessed socket, foreshortened shaft, concave rubber dome, tactile grip rings, 4 cardinal nubs, dynamic lighting).
+
   - Built-in **Interactive Layout Editor** (drag to move, adjust size, reset; saved to `/storage/emulated/0/BloodyRoar/config/layout.json`).
 - **Console Overlay Menu**:
   - Centered modal with 5 tabs: **PERFORMANCE**, **CONTROLS**, **AUDIO**, **SYSTEM**, **LOGS**.
