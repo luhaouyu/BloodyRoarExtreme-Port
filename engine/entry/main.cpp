@@ -34,6 +34,7 @@ int SDL_main(int /*argc*/, char** /*argv*/) {
         br::logger::Initialize(br::storage::Paths().project_dir);
         br::config::SetConfigDir(br::storage::Paths().config_dir);
         br::config::Load();
+        br::cheats::Configure(br::config::Current().unlimited_health, br::config::Current().unlimited_mana);
     }
 
     LOGI("=========================================================");
@@ -110,7 +111,7 @@ int SDL_main(int /*argc*/, char** /*argv*/) {
 
     SDL_Event ev;
     while (g_running.load(std::memory_order_relaxed)) {
-        br::cheats::Apply(br::config::Current().cheat_mode);
+        br::cheats::Tick();
         while (SDL_PollEvent(&ev)) {
             switch (ev.type) {
                 case SDL_EVENT_QUIT:

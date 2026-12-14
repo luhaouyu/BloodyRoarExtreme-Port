@@ -2,6 +2,7 @@
 
 namespace br::cheats {
 
-void Apply(bool enabled);
+void Configure(bool unlimited_health, bool unlimited_mana);
+void Tick();
 
 }  // namespace br::cheats

@@ -479,43 +479,51 @@ public final class LiquidGlassTheme {
         c.drawCircle(capX, capY, capR, stroke);
     }
 
-    // ---- Minimalist Android View Drawables (Launcher, Merged Settings, HUD)
+    // ---- Minimalist Black & Red Android View Drawables (Settings, HUD, Layout Editor)
 
     public static GradientDrawable makeGlassPanel(float cornerPx, boolean accent) {
         GradientDrawable gd = new GradientDrawable();
-        gd.setColor(accent ? 0xFFF8FAFC : 0xE80D1117);
+        gd.setColor(accent ? 0xFFDC2626 : 0xF20A0A0D);
         gd.setCornerRadius(cornerPx);
-        gd.setStroke(accent ? 0 : 2, accent ? Color.TRANSPARENT : 0x2EFFFFFF);
+        gd.setStroke(accent ? 0 : 2, accent ? Color.TRANSPARENT : 0x44DC2626);
         return gd;
     }
 
     public static GradientDrawable makeGlassChip(float cornerPx, boolean selected) {
         GradientDrawable gd = new GradientDrawable();
-        gd.setColor(selected ? 0x28FFFFFF : 0x12FFFFFF);
+        gd.setColor(selected ? 0x29DC2626 : 0xE6121216);
         gd.setCornerRadius(cornerPx);
-        gd.setStroke(selected ? 2 : 1, selected ? 0xE6FFFFFF : 0x26FFFFFF);
+        gd.setStroke(selected ? 2 : 1, selected ? 0xE6EF4444 : 0x1AFFFFFF);
         return gd;
     }
 
     public static GradientDrawable makeTabPill(float cornerPx, boolean active) {
         GradientDrawable gd = new GradientDrawable();
-        gd.setColor(active ? 0xF2FFFFFF : 0x00000000);
+        gd.setColor(active ? 0xFFDC2626 : 0xCC121216);
         gd.setCornerRadius(cornerPx);
-        if (!active) gd.setStroke(1, 0x24FFFFFF);
+        if (!active) gd.setStroke(1, 0x22FFFFFF);
+        return gd;
+    }
+
+    public static GradientDrawable makeValueBadge(float cornerPx, boolean activeOn) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(activeOn ? 0x2ADC2626 : 0x14FFFFFF);
+        gd.setCornerRadius(cornerPx);
+        gd.setStroke(1, activeOn ? 0x88EF4444 : 0x1EFFFFFF);
         return gd;
     }
 
     public static GradientDrawable makeCoverFrame(float cornerPx, boolean focused) {
         GradientDrawable gd = new GradientDrawable();
-        gd.setColor(0xFF141821);
+        gd.setColor(0xFF0E0E12);
         gd.setCornerRadius(cornerPx);
-        gd.setStroke(focused ? 5 : 2, focused ? 0xFFFFFFFF : 0x33FFFFFF);
+        gd.setStroke(focused ? 4 : 2, focused ? 0xFFEF4444 : 0x2EFFFFFF);
         return gd;
     }
 
     public static GradientDrawable makeBadgeChip(float cornerPx) {
         GradientDrawable gd = new GradientDrawable();
-        gd.setColor(0xE8FFFFFF);
+        gd.setColor(0xFFDC2626);
         gd.setCornerRadius(cornerPx);
         return gd;
     }

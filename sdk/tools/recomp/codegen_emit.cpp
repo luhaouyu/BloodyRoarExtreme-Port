@@ -81,7 +81,53 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
         }
         Line("\t// " + F("%08X ", va) + Text(va, in, ops));
         uint32_t next_body = i + 1 < body.size() ? body[i + 1] : 0;
-        EmitInsn(va, in, ops, next_body);
+        auto is_obj_gpr = [](ZydisRegister r) {
+            return r == ZYDIS_REGISTER_EAX || r == ZYDIS_REGISTER_EBX || r == ZYDIS_REGISTER_ECX ||
+                   r == ZYDIS_REGISTER_EDX || r == ZYDIS_REGISTER_ESI || r == ZYDIS_REGISTER_EDI;
+        };
+        bool br_health_guard = (an_.cfg.title == 0x48550001u) &&
+            (va == 0x0004EEF0u || va == 0x0004F430u || va == 0x0004F4CBu) &&
+            info->flow == Flow::Normal &&
+            (in.mnemonic == ZYDIS_MNEMONIC_MOV || in.mnemonic == ZYDIS_MNEMONIC_ADD || in.mnemonic == ZYDIS_MNEMONIC_SUB) &&
+            in.operand_count_visible >= 1 &&
+            ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+            is_obj_gpr(ops[0].mem.base) &&
+            ops[0].mem.index == ZYDIS_REGISTER_NONE &&
+            ops[0].mem.disp.has_displacement &&
+            uint32_t(ops[0].mem.disp.value) == 0x240u;
+
+        ZydisRegister br_gauge_reg = ZYDIS_REGISTER_NONE;
+        if (!br_health_guard && an_.cfg.title == 0x48550001u &&
+            va >= 0x0004A000u && va < 0x00056000u &&
+            info->flow == Flow::Normal &&
+            in.mnemonic != ZYDIS_MNEMONIC_CMP && in.mnemonic != ZYDIS_MNEMONIC_TEST &&
+            in.mnemonic != ZYDIS_MNEMONIC_LEA) {
+            for (int oi = 0; oi < in.operand_count_visible; oi++) {
+                if (ops[oi].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                    (ops[oi].size == 16 || ops[oi].size == 32) &&
+                    is_obj_gpr(ops[oi].mem.base) &&
+                    ops[oi].mem.index == ZYDIS_REGISTER_NONE &&
+                    ops[oi].mem.disp.has_displacement &&
+                    uint32_t(ops[oi].mem.disp.value) == 0x260u) {
+                    br_gauge_reg = ops[oi].mem.base;
+                    break;
+                }
+            }
+        }
+
+        if (br_health_guard) {
+            std::fprintf(stderr, "cheats: hooked P1 health write at %08X (%s)\n", va, Text(va, in, ops).c_str());
+            Line(F("\tif (!br_cheat_on_health_write(ctx, base, %s)) {", RegRead(ops[0].mem.base).c_str()));
+            EmitInsn(va, in, ops, next_body);
+            Line("\t}");
+            pending_.valid = false;
+        } else if (br_gauge_reg != ZYDIS_REGISTER_NONE) {
+            Line(F("\tbr_fva = %s;", RegRead(br_gauge_reg).c_str()));
+            EmitInsn(va, in, ops, next_body);
+            Line("\tbr_cheat_on_fighter_gauge(ctx, base, br_fva);");
+        } else {
+            EmitInsn(va, in, ops, next_body);
+        }
         if (!an_.cfg.hooks.empty()) EmitHooks(va, true);
         bool falls = info->flow == Flow::Normal || info->flow == Flow::Call || info->flow == Flow::CallIndirect ||
                      info->flow == Flow::Jcc;
@@ -108,6 +154,7 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
     out += F("X86_FUNC(__imp__%s) {\n", FuncName(entry).c_str());
     if (seh) out += "\tconst uint32_t x86_frame = ctx.esp;\n\ttry {\n";
     out += "\tX86_LOAD_FLAGS();\n\tuint32_t ca = 0, cb = 0;\n\t(void)ca; (void)cb;\n";
+    if (an_.cfg.title == 0x48550001u) out += "\tuint32_t br_fva = 0;\n\t(void)br_fva;\n";
     // code below the entry (a shared tail reached by a jump) is emitted first, so enter by label
     bool entry_first = !body.empty() && body.front() == entry;
     if (!entry_first) out += F("\tgoto loc_%08X;\n", entry);
@@ -233,6 +280,10 @@ bool CodeGen::Run() {
     std::map<std::string, bool> hooks;
     for (auto& [va, h] : an_.cfg.hooks) hooks.emplace(h.call, h.Returns());
     for (auto& [name, returns] : hooks) shared += F("%s %s(X86Context& ctx, uint8_t* base);\n", returns ? "bool" : "void", name.c_str());
+    if (an_.cfg.title == 0x48550001u) {
+        shared += "extern \"C\" bool br_cheat_on_health_write(X86Context& ctx, uint8_t* base, uint32_t fighter_va);\n";
+        shared += "extern \"C\" void br_cheat_on_fighter_gauge(X86Context& ctx, uint8_t* base, uint32_t fighter_va);\n";
+    }
     WriteIfChanged(out_ / "x86_recomp_shared.h", shared);
 
     // partition by instruction count so the files compile in similar time
@@ -280,6 +331,10 @@ bool CodeGen::Run() {
     for (uint32_t f : absent) {
         map += F("\nX86_FUNC(__imp__%s) { x86_trap(ctx, 0x%Xu, \"not in this image\"); }\n", FuncName(f).c_str(), f);
         map += F("X86_WEAK_FUNC(%s, __imp__%s)\n", FuncName(f).c_str(), FuncName(f).c_str());
+    }
+    if (an_.cfg.title == 0x48550001u) {
+        map += "\nextern \"C\" __attribute__((weak)) bool br_cheat_on_health_write(X86Context&, uint8_t*, uint32_t) { return false; }\n";
+        map += "extern \"C\" __attribute__((weak)) void br_cheat_on_fighter_gauge(X86Context&, uint8_t*, uint32_t) {}\n";
     }
     WriteIfChanged(out_ / "x86_func_mapping.cpp", map);
 

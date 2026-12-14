@@ -52,7 +52,8 @@ void ParseLine(const std::string& line) {
     else if (k == "console_language") g_cfg.console_language = std::clamp(as_u32(1), 1u, 6u);
     else if (k == "show_fps_hud") g_cfg.show_fps_hud = as_bool(true);
     else if (k == "verbose_log") g_cfg.verbose_log = as_bool(false);
-    else if (k == "cheat_mode") g_cfg.cheat_mode = as_bool(false);
+    else if (k == "unlimited_health") g_cfg.unlimited_health = as_bool(false);
+    else if (k == "unlimited_mana") g_cfg.unlimited_mana = as_bool(false);
 }
 }  // namespace
 
@@ -104,7 +105,8 @@ void Save() {
     out << "show_fps_hud = " << (g_cfg.show_fps_hud ? "true" : "false") << "\n";
     out << "verbose_log = " << (g_cfg.verbose_log ? "true" : "false") << "\n\n";
     out << "[cheats]\n";
-    out << "cheat_mode = " << (g_cfg.cheat_mode ? "true" : "false") << "\n";
+    out << "unlimited_health = " << (g_cfg.unlimited_health ? "true" : "false") << "\n";
+    out << "unlimited_mana = " << (g_cfg.unlimited_mana ? "true" : "false") << "\n";
 }
 
 void SyncToAppSettings() {

@@ -256,7 +256,7 @@ public class GameActivity extends SDLActivity {
         tv.setText(label);
         tv.setTextSize(11);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextColor(primary ? 0xFF0D1117 : Color.WHITE);
+        tv.setTextColor(Color.WHITE);
         tv.setPadding(dp(10), dp(5), dp(10), dp(5));
         tv.setBackground(primary ? LiquidGlassTheme.makeGlassPanel(dp(10), true)
                                  : LiquidGlassTheme.makeGlassChip(dp(10), false));

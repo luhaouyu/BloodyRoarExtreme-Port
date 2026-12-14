@@ -26,7 +26,11 @@ public final class SettingsStore {
     public int postFilter = 0;          // 0=Off, 1=Sharpen, 2=Vivid, 3=CRT
     public boolean fxaa = false;
 
+    public static final int STYLE_MINIMALIST = 0;
+    public static final int STYLE_IWAK = 1;
+
     // Controls & Minimalist Overlay
+    public int buttonStyle = STYLE_MINIMALIST; // 0=Minimalist, 1=Iwak
     public int stickMode = 0;           // 0=Stick + D-Pad, 1=Stick Only, 2=D-Pad Only
     public boolean floatingStick = false;
     public int buttonOpacity = 78;      // 30..100%
@@ -48,11 +52,12 @@ public final class SettingsStore {
     public boolean muted = false;
     public int audioLatency = 1;        // 0=Low, 1=Balanced, 2=Safe
 
-    // System & Logs
+    // System, Cheats & Logs
     public int consoleLanguage = 1;     // 1=EN, 2=JA, 3=DE, 4=FR, 5=ES, 6=IT
     public boolean showFpsHud = true;
     public boolean verboseLog = false;
-    public boolean cheatMode = false;
+    public boolean unlimitedHealth = false;
+    public boolean unlimitedMana = false;
 
     /** Repeat count for a virtual face button id (A/B/X/Y). 1 means no macro. */
     public int macroCountForButton(String id) {
@@ -105,6 +110,7 @@ public final class SettingsStore {
         s.postFilter = p.getInt("postFilter", 0);
         s.fxaa = p.getBoolean("fxaa", false);
 
+        s.buttonStyle = Math.max(0, Math.min(1, p.getInt("buttonStyle", STYLE_MINIMALIST)));
         s.stickMode = p.getInt("stickMode", 0);
         s.floatingStick = p.getBoolean("floatingStick", false);
         s.buttonOpacity = p.getInt("buttonOpacity", 78);
@@ -126,7 +132,8 @@ public final class SettingsStore {
         s.consoleLanguage = p.getInt("consoleLanguage", 1);
         s.showFpsHud = p.getBoolean("showFpsHud", true);
         s.verboseLog = p.getBoolean("verboseLog", false);
-        s.cheatMode = p.getBoolean("cheatMode", false);
+        s.unlimitedHealth = p.getBoolean("unlimitedHealth", false);
+        s.unlimitedMana = p.getBoolean("unlimitedMana", false);
         return s;
     }
 
@@ -145,6 +152,7 @@ public final class SettingsStore {
                 .putInt("anisotropy", anisotropy)
                 .putInt("postFilter", postFilter)
                 .putBoolean("fxaa", fxaa)
+                .putInt("buttonStyle", buttonStyle)
                 .putInt("stickMode", stickMode)
                 .putBoolean("floatingStick", floatingStick)
                 .putInt("buttonOpacity", buttonOpacity)
@@ -164,7 +172,8 @@ public final class SettingsStore {
                 .putInt("consoleLanguage", consoleLanguage)
                 .putBoolean("showFpsHud", showFpsHud)
                 .putBoolean("verboseLog", verboseLog)
-                .putBoolean("cheatMode", cheatMode)
+                .putBoolean("unlimitedHealth", unlimitedHealth)
+                .putBoolean("unlimitedMana", unlimitedMana)
                 .apply();
     }
 
@@ -175,7 +184,7 @@ public final class SettingsStore {
                     anisotropy, postFilter, fxaa,
                     masterVolume, muted, audioLatency,
                     hapticTouch, gamepadRumble, consoleLanguage,
-                    showFpsHud, verboseLog, cheatMode);
+                    showFpsHud, verboseLog, unlimitedHealth, unlimitedMana);
         } catch (UnsatisfiedLinkError ignored) {
             // libbrextreme.so may not be loaded yet
         }

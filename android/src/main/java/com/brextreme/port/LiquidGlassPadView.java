@@ -99,6 +99,7 @@ public class LiquidGlassPadView extends View {
 
     private SettingsStore settings;
     private final HostCallbacks callbacks;
+    private final IwakButtonAtlas iwakAtlas = new IwakButtonAtlas();
 
     // Left Analog Stick (LS) — ergonomic lower-left position matching PS4/Dolphin minimalist reference
     private float stickDefX = 0.215f, stickDefY = 0.740f, stickDefR = 0.132f;
@@ -159,6 +160,9 @@ public class LiquidGlassPadView extends View {
 
         buildDefaultControls();
         loadLayout();
+        if (settings != null && settings.buttonStyle == SettingsStore.STYLE_IWAK) {
+            iwakAtlas.ensureLoaded(ctx);
+        }
     }
 
     private void buildDefaultControls() {
@@ -196,6 +200,9 @@ public class LiquidGlassPadView extends View {
 
     public void applySettings(SettingsStore s) {
         this.settings = s;
+        if (s != null && s.buttonStyle == SettingsStore.STYLE_IWAK) {
+            iwakAtlas.ensureLoaded(getContext());
+        }
         invalidate();
     }
 
@@ -646,52 +653,86 @@ public class LiquidGlassPadView extends View {
     protected void onDraw(Canvas c) {
         float opacity = clamp(settings.buttonOpacity / 100f, 0.25f, 1.0f);
         float w = getWidth(), h = getHeight();
+        boolean useIwak = settings.buttonStyle == SettingsStore.STYLE_IWAK;
+        if (useIwak) iwakAtlas.ensureLoaded(getContext());
 
-        // 1. Minimalist Left Analog Stick (LS Move)
+        // 1. Left Analog Stick (LS Move)
         if (showStick()) {
             boolean active = stickPointer != -1;
             float cx = active ? stickWellX : stickFx * w;
             float cy = active ? stickWellY : stickFy * h;
             float r = stickFr * h;
-            LiquidGlassTheme.drawMinimalStick(c, cx, cy, r, stickTiltX, stickTiltY,
-                    "LS", settings.showButtonHints ? "Move" : null,
-                    active, editMode && "STICK".equals(selectedId), opacity);
+            if (useIwak) {
+                iwakAtlas.drawStick(c, cx, cy, r, stickTiltX, stickTiltY,
+                        active, editMode && "STICK".equals(selectedId), opacity);
+            } else {
+                LiquidGlassTheme.drawMinimalStick(c, cx, cy, r, stickTiltX, stickTiltY,
+                        "LS", settings.showButtonHints ? "Move" : null,
+                        active, editMode && "STICK".equals(selectedId), opacity);
+            }
         }
 
-        // 2. Unified Minimalist Cross D-Pad
+        // 2. D-Pad
         if (showDpad()) {
-            LiquidGlassTheme.drawMinimalDpad(c, dpadFx * w, dpadFy * h, dpadFr * h, dpadDirMask,
-                    editMode && "DPAD".equals(selectedId), opacity);
+            if (useIwak) {
+                iwakAtlas.drawDpad(c, dpadFx * w, dpadFy * h, dpadFr * h, dpadDirMask,
+                        editMode && "DPAD".equals(selectedId), opacity);
+            } else {
+                LiquidGlassTheme.drawMinimalDpad(c, dpadFx * w, dpadFy * h, dpadFr * h, dpadDirMask,
+                        editMode && "DPAD".equals(selectedId), opacity);
+            }
         }
 
-        // 3. Optional Minimalist Right Stick (RS Camera)
+        // 3. Optional Right Stick (RS Camera)
         if (settings.showRightStick) {
-            LiquidGlassTheme.drawMinimalStick(c, rstickFx * w, rstickFy * h, rstickFr * h,
-                    rstickTiltX, rstickTiltY, "RS", settings.showButtonHints ? "Camera" : null,
-                    rstickPointer != -1, editMode && "RSTICK".equals(selectedId), opacity);
+            if (useIwak) {
+                iwakAtlas.drawStick(c, rstickFx * w, rstickFy * h, rstickFr * h,
+                        rstickTiltX, rstickTiltY, rstickPointer != -1,
+                        editMode && "RSTICK".equals(selectedId), opacity);
+            } else {
+                LiquidGlassTheme.drawMinimalStick(c, rstickFx * w, rstickFy * h, rstickFr * h,
+                        rstickTiltX, rstickTiltY, "RS", settings.showButtonHints ? "Camera" : null,
+                        rstickPointer != -1, editMode && "RSTICK".equals(selectedId), opacity);
+            }
         }
 
-        // 4. Bottom-center minimalist circular icon trio: [ — Select ] [ ⚙ Menu ] [ ▸ Start ]
+        // 4. Bottom-center trio: [ Select ] [ Menu ] [ Start ]
         getBarBounds(rect);
-        LiquidGlassTheme.drawMinimalBottomBar(c, rect,
-                backHalfPointer != -1, menuHalfPointer != -1, startHalfPointer != -1,
-                editMode && "BAR".equals(selectedId), opacity);
+        if (useIwak) {
+            iwakAtlas.drawBottomBar(c, rect,
+                    backHalfPointer != -1, menuHalfPointer != -1, startHalfPointer != -1,
+                    editMode && "BAR".equals(selectedId), opacity);
+        } else {
+            LiquidGlassTheme.drawMinimalBottomBar(c, rect,
+                    backHalfPointer != -1, menuHalfPointer != -1, startHalfPointer != -1,
+                    editMode && "BAR".equals(selectedId), opacity);
+        }
 
-        // 5. PS4 shoulder triggers/pills & face circles
+        // 5. Shoulder triggers/pills & face buttons
         for (Control k : controls) {
             if (!isControlVisible(k)) continue;
             boolean pressed = k.pointerId != -1 || k.macroPulsing;
             boolean sel = editMode && k.id.equals(selectedId);
             getControlBounds(k, rect);
             if (k.shoulderPill) {
-                LiquidGlassTheme.drawMinimalShoulderPill(c, rect, k.badge,
-                        (settings.showButtonHints && !k.hint.isEmpty()) ? k.hint : "",
-                        k.isTrigger, k.isRightSide, pressed, sel, opacity);
+                String hint = (settings.showButtonHints && !k.hint.isEmpty()) ? k.hint : "";
+                if (useIwak) {
+                    iwakAtlas.drawShoulder(c, rect, k.id, k.badge, hint, pressed, sel, opacity);
+                } else {
+                    LiquidGlassTheme.drawMinimalShoulderPill(c, rect, k.badge, hint,
+                            k.isTrigger, k.isRightSide, pressed, sel, opacity);
+                }
             } else {
-                float r = rect.width() * 0.5f * (pressed ? 0.94f : 1.0f);
-                LiquidGlassTheme.drawMinimalCircle(c, rect.centerX(), rect.centerY(), r,
-                        k.badge, k.iconType, k.psSymbol, settings.showButtonHints ? k.hint : null, k.hintSide,
-                        pressed, sel, opacity);
+                if (useIwak) {
+                    iwakAtlas.drawFaceButton(c, rect.centerX(), rect.centerY(), rect.width() * 0.5f,
+                            k.id, settings.showButtonHints ? k.hint : null, k.hintSide,
+                            pressed, sel, opacity);
+                } else {
+                    float r = rect.width() * 0.5f * (pressed ? 0.94f : 1.0f);
+                    LiquidGlassTheme.drawMinimalCircle(c, rect.centerX(), rect.centerY(), r,
+                            k.badge, k.iconType, k.psSymbol, settings.showButtonHints ? k.hint : null, k.hintSide,
+                            pressed, sel, opacity);
+                }
             }
         }
     }

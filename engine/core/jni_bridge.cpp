@@ -94,6 +94,7 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeInitBridge(
     br::config::SetConfigDir(br::storage::Paths().config_dir);
     br::config::Load();
     br::logger::SetVerbose(br::config::Current().verbose_log);
+    br::cheats::Configure(br::config::Current().unlimited_health, br::config::Current().unlimited_mana);
     LOGI("jni: bridge initialized | project=%s | iso=%s", proj.c_str(), iso.c_str());
 }
 
@@ -122,7 +123,8 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeApplyConfig(
     jint anisotropy, jint postFilter, jboolean fxaa,
     jint masterVolume, jboolean muted, jint audioLatency,
     jboolean hapticTouch, jboolean gamepadRumble, jint consoleLang,
-    jboolean showFpsHud, jboolean verboseLog, jboolean cheatMode) {
+    jboolean showFpsHud, jboolean verboseLog,
+    jboolean unlimitedHealth, jboolean unlimitedMana) {
     auto& c = br::config::Current();
     c.render_scale = uint32_t(renderScale);
     c.aspect_mode = uint32_t(aspectMode);
@@ -140,13 +142,15 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeApplyConfig(
     c.console_language = uint32_t(consoleLang);
     c.show_fps_hud = (showFpsHud == JNI_TRUE);
     c.verbose_log = (verboseLog == JNI_TRUE);
-    c.cheat_mode = (cheatMode == JNI_TRUE);
+    c.unlimited_health = (unlimitedHealth == JNI_TRUE);
+    c.unlimited_mana = (unlimitedMana == JNI_TRUE);
 
     br::logger::SetVerbose(c.verbose_log);
-    br::cheats::Apply(c.cheat_mode);
+    br::cheats::Configure(c.unlimited_health, c.unlimited_mana);
     br::config::Save();
-    LOGI("jni: settings updated (scale=%u%%, aspect=%u, fps=%u, vol=%u%%)",
-         c.render_scale, c.aspect_mode, c.fps_limit, c.master_volume);
+    LOGI("jni: settings updated (scale=%u%%, aspect=%u, fps=%u, vol=%u%%, inf_hp=%d, inf_mana=%d)",
+         c.render_scale, c.aspect_mode, c.fps_limit, c.master_volume,
+         int(c.unlimited_health), int(c.unlimited_mana));
 }
 
 JNIEXPORT jfloatArray JNICALL Java_com_brextreme_port_NativeEngine_nativeGetTelemetry(JNIEnv* env, jclass) {

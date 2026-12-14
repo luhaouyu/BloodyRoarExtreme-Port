@@ -60,7 +60,8 @@ public final class NativeEngine {
             int anisotropy, int postFilter, boolean fxaa,
             int masterVolume, boolean muted, int audioLatency,
             boolean hapticTouch, boolean gamepadRumble, int consoleLang,
-            boolean showFpsHud, boolean verboseLog, boolean cheatMode);
+            boolean showFpsHud, boolean verboseLog,
+            boolean unlimitedHealth, boolean unlimitedMana);
 
     /** Returns float[4]: { renderFps, frameMs, framesPresented, simFps } */
     public static native float[] nativeGetTelemetry();
