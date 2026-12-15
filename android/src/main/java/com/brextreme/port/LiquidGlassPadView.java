@@ -203,6 +203,9 @@ public class LiquidGlassPadView extends View {
         if (s != null && s.buttonStyle == SettingsStore.STYLE_IWAK) {
             iwakAtlas.ensureLoaded(getContext());
         }
+        if (!editMode && s != null && !s.touchControls) {
+            releaseAllInputs();
+        }
         invalidate();
     }
 
@@ -296,6 +299,7 @@ public class LiquidGlassPadView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (editMode) return handleEditTouch(e);
+        if (settings != null && !settings.touchControls) return false;
 
         int action = e.getActionMasked();
         int idx = e.getActionIndex();
@@ -651,6 +655,7 @@ public class LiquidGlassPadView extends View {
 
     @Override
     protected void onDraw(Canvas c) {
+        if (!editMode && settings != null && !settings.touchControls) return;
         float opacity = clamp(settings.buttonOpacity / 100f, 0.25f, 1.0f);
         float w = getWidth(), h = getHeight();
         boolean useIwak = settings.buttonStyle == SettingsStore.STYLE_IWAK;

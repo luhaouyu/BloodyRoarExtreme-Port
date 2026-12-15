@@ -126,6 +126,23 @@ void HandleSdlEvent(const void* raw) {
             br::jni::NotifyMenuNav(kNavToggleMenu);
             return;
         }
+        if (btn == SDL_GAMEPAD_BUTTON_LEFT_STICK || btn == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
+            bool combo = false;
+            {
+                std::lock_guard<std::mutex> lk(g_pad_mutex);
+                for (auto* gp : g_gamepads) {
+                    if (gp && SDL_GetGamepadID(gp) == ev->gbutton.which) {
+                        combo = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_LEFT_STICK) &&
+                                SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+                        break;
+                    }
+                }
+            }
+            if (combo) {
+                br::jni::NotifyMenuNav(kNavToggleMenu);
+                return;
+            }
+        }
         if (IsOverlayActive()) {
             switch (btn) {
                 case SDL_GAMEPAD_BUTTON_DPAD_UP: br::jni::NotifyMenuNav(kNavUp); break;

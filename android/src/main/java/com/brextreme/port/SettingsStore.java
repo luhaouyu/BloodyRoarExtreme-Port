@@ -30,6 +30,7 @@ public final class SettingsStore {
     public static final int STYLE_IWAK = 1;
 
     // Controls & Minimalist Overlay
+    public boolean touchControls = true;       // Show/hide on-screen touch gamepad overlay
     public int buttonStyle = STYLE_MINIMALIST; // 0=Minimalist, 1=Iwak
     public int stickMode = 0;           // 0=Stick + D-Pad, 1=Stick Only, 2=D-Pad Only
     public boolean floatingStick = false;
@@ -110,6 +111,7 @@ public final class SettingsStore {
         s.postFilter = p.getInt("postFilter", 0);
         s.fxaa = p.getBoolean("fxaa", false);
 
+        s.touchControls = p.getBoolean("touchControls", true);
         s.buttonStyle = Math.max(0, Math.min(1, p.getInt("buttonStyle", STYLE_MINIMALIST)));
         s.stickMode = p.getInt("stickMode", 0);
         s.floatingStick = p.getBoolean("floatingStick", false);
@@ -152,6 +154,7 @@ public final class SettingsStore {
                 .putInt("anisotropy", anisotropy)
                 .putInt("postFilter", postFilter)
                 .putBoolean("fxaa", fxaa)
+                .putBoolean("touchControls", touchControls)
                 .putInt("buttonStyle", buttonStyle)
                 .putInt("stickMode", stickMode)
                 .putBoolean("floatingStick", floatingStick)

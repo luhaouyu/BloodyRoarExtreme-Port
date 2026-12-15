@@ -343,6 +343,8 @@ public class ConsoleOverlayMenu extends FrameLayout {
             addInfoRow("Backend", "Vulkan");
 
         } else if (currentTab == TAB_CONTROLS) {
+            addToggleRow("Touch Controls", () -> settings.touchControls, v -> settings.touchControls = v);
+            addInfoRow("Menu Shortcut", "Back / Guide / L3+R3");
             if (inGame) {
                 addActionRow("Edit Touch Layout", "EDITOR", () -> {
                     if (callbacks != null) callbacks.onStartLayoutEditor();
