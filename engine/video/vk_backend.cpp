@@ -1362,9 +1362,11 @@ private:
         VkDeviceSize off = 0;
         uint32_t gen = 0;
     };
-    std::array<VbCacheSlot, 64> vb_cache_{};
+    std::array<VbCacheSlot, 256> vb_cache_{};
+    std::array<VbCacheSlot, 256> ib_cache_{};
     uint32_t vb_cache_gen_ = 1;
     uint64_t view_gen_ = 1;  // bumped only when a sampled VkImageView is destroyed
+    bool pass_wrote_attachments_ = false;  // avoids redundant GMEM flush barriers on Adreno/Mali TBDR
 
     std::unordered_map<uint64_t, VkShaderModule> modules_;
     std::unordered_map<uint64_t, uint64_t> shader_src_;
@@ -1951,8 +1953,10 @@ void VulkanBackend::Begin() {
     dummy_vsc_valid_ = false;
     if (++vb_cache_gen_ == 0) {
         vb_cache_.fill({});
+        ib_cache_.fill({});
         vb_cache_gen_ = 1;
     }
+    pass_wrote_attachments_ = false;
 }
 
 uint64_t VulkanBackend::Completed() {
@@ -2113,16 +2117,27 @@ void VulkanBackend::Transition(Image& im, VkImageLayout to) {
 void VulkanBackend::BeginRender(Image* color, Image* depth) {
     if (rendering_ && color == rend_color_ && depth == rend_depth_) return;
     EndRender();
-    if (color) Transition(*color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (depth) Transition(*depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    // the renderings before wrote the same attachments: their writes come first
-    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    VkPipelineStageFlags st = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                              VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-    vkCmdPipelineBarrier(Cb(), st, st, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    bool transitioned = false;
+    if (color && color->layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+        Transition(*color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        transitioned = true;
+    }
+    if (depth && depth->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+        Transition(*depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        transitioned = true;
+    }
+    // Only emit an attachment-to-attachment barrier when a previous pass actually wrote attachments and
+    // no layout transition barrier already synchronized them (cuts redundant Adreno 505 GMEM bin resolves!)
+    if (pass_wrote_attachments_ && !transitioned) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        VkPipelineStageFlags st = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        vkCmdPipelineBarrier(Cb(), st, st, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    }
+    pass_wrote_attachments_ = true;
     rendering_ = true;
     rend_color_ = color;
     rend_depth_ = depth;
@@ -2165,16 +2180,26 @@ void VulkanBackend::BeginRender(Image* color, Image* depth) {
 void VulkanBackend::BeginRenderClear(Image* color, Image* depth, bool clear_c, bool clear_z, bool clear_s,
                                      const float rgba[4], float z, uint32_t stencil) {
     EndRender();
-    if (color) Transition(*color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (depth) Transition(*depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    VkPipelineStageFlags st = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                              VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-    vkCmdPipelineBarrier(Cb(), st, st, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    bool transitioned = false;
+    if (color && color->layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+        Transition(*color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        transitioned = true;
+    }
+    if (depth && depth->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+        Transition(*depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        transitioned = true;
+    }
+    if (pass_wrote_attachments_ && !transitioned) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        VkPipelineStageFlags st = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        vkCmdPipelineBarrier(Cb(), st, st, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    }
+    pass_wrote_attachments_ = true;
     rendering_ = true;
     rend_color_ = color;
     rend_depth_ = depth;
@@ -3270,7 +3295,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             uint64_t head = 0, tail = 0;
             std::memcpy(&head, b.src, 8);
             std::memcpy(&tail, b.src + b.bytes - 8, 8);
-            size_t slot_idx = (reinterpret_cast<uintptr_t>(b.src) >> 4) & 63u;
+            size_t slot_idx = ((reinterpret_cast<uintptr_t>(b.src) >> 4) ^ (b.bytes >> 3)) & 255u;
             VbCacheSlot& cs = vb_cache_[slot_idx];
             if (cs.gen == vb_cache_gen_ && cs.src == b.src && cs.bytes == b.bytes && cs.head == head && cs.tail == tail) {
                 vbufs[i] = cs.buf;
@@ -3292,8 +3317,26 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     Alloc ib{};
     if (a.index_count) {
         uint32_t ibytes = a.index_count * (a.index16 ? 2 : 4);
-        ib = Upload(ibytes, 4);
-        std::memcpy(ib.cpu, a.index_src, ibytes);
+        const uint8_t* isrc = static_cast<const uint8_t*>(a.index_src);
+        bool ib_temp = !a.indices.empty() && isrc == reinterpret_cast<const uint8_t*>(a.indices.data());
+        if (!ib_temp && isrc && ibytes >= 32 && ibytes <= kUploadSize / 4) {
+            uint64_t head = 0, tail = 0;
+            std::memcpy(&head, isrc, 8);
+            std::memcpy(&tail, isrc + ibytes - 8, 8);
+            size_t slot_idx = ((reinterpret_cast<uintptr_t>(isrc) >> 4) ^ (ibytes >> 2)) & 255u;
+            VbCacheSlot& cs = ib_cache_[slot_idx];
+            if (cs.gen == vb_cache_gen_ && cs.src == isrc && cs.bytes == ibytes && cs.head == head && cs.tail == tail) {
+                ib.buf = cs.buf;
+                ib.off = cs.off;
+            } else {
+                ib = Upload(ibytes, 4);
+                std::memcpy(ib.cpu, isrc, ibytes);
+                cs = {isrc, ibytes, head, tail, ib.buf, ib.off, vb_cache_gen_};
+            }
+        } else {
+            ib = Upload(ibytes, 4);
+            std::memcpy(ib.cpu, a.index_src, ibytes);
+        }
     }
     bool clamp = (!a.pretransformed && a.vertex_count > 32) ? false : (AnyStageWraps(s) && UnitTexcoords(a));
     VkSampler samplers[4];

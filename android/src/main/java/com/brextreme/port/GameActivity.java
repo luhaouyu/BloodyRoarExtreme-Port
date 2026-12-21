@@ -110,6 +110,7 @@ public class GameActivity extends SDLActivity {
 
         buildOverlays();
         wireNativeCallbacks();
+        applyDisplayRefreshRate(settings.fpsLimit);
         startHudUpdater();
 
         if (folderMissing || !hasIso) {
@@ -301,6 +302,7 @@ public class GameActivity extends SDLActivity {
                 padView.applySettings(updated);
                 updatePadVisibility();
                 fpsHudPill.setVisibility(updated.showFpsHud ? View.VISIBLE : View.GONE);
+                applyDisplayRefreshRate(updated.fpsLimit);
             }
 
             @Override
@@ -346,6 +348,47 @@ public class GameActivity extends SDLActivity {
         lp.leftMargin = dp(6);
         tv.setLayoutParams(lp);
         return tv;
+    }
+
+    private void applyDisplayRefreshRate(int fpsLimit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            android.view.Window win = getWindow();
+            if (win == null) return;
+            android.view.Display display = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    ? getDisplay()
+                    : getWindowManager().getDefaultDisplay();
+            if (display == null) return;
+            android.view.Display.Mode[] modes = display.getSupportedModes();
+            if (modes == null || modes.length == 0) return;
+            android.view.Display.Mode cur = display.getMode();
+            float wantHz = (fpsLimit == 0) ? 120.0f : (fpsLimit > 60 ? (float) fpsLimit : 60.0f);
+            android.view.Display.Mode best = cur;
+            float bestDiff = Float.MAX_VALUE;
+            for (android.view.Display.Mode m : modes) {
+                if (m.getPhysicalWidth() != cur.getPhysicalWidth() || m.getPhysicalHeight() != cur.getPhysicalHeight()) {
+                    continue;
+                }
+                float hz = m.getRefreshRate();
+                if (fpsLimit == 0) {
+                    if (hz > best.getRefreshRate()) best = m;
+                } else {
+                    float diff = Math.abs(hz - wantHz);
+                    // For 90 FPS on 120Hz-only panels, prefer 120Hz over 60Hz so frames aren't clamped to 60Hz!
+                    if (fpsLimit > 60 && hz < wantHz - 1.0f) diff += 200.0f;
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        best = m;
+                    }
+                }
+            }
+            android.view.WindowManager.LayoutParams lp = win.getAttributes();
+            if (lp.preferredDisplayModeId != best.getModeId()) {
+                lp.preferredDisplayModeId = best.getModeId();
+                win.setAttributes(lp);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void updatePadVisibility() {

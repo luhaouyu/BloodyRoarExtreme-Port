@@ -171,10 +171,10 @@ void Pace() {
     bool skip_next = false;
 
     if (cap != 0) {
-        // When frame_skip is ON: pace simulation at exact 60Hz (16,667 us/tick) even in 30 FPS mode.
-        // When frame_skip is OFF: pace directly to the selected cap (60Hz or 30Hz) with zero skipping.
-        const uint32_t sim_hz = use_skip ? 60u : std::clamp(cap, 15u, 60u);
-        const auto sim_period = std::chrono::microseconds(1000000 / sim_hz);
+        // Support 30, 60, 90, and up to 120 FPS cleanly; when frame_skip is ON at <= 30 FPS keep 60Hz logic.
+        const uint32_t sim_hz = (cap > 60u) ? std::clamp(cap, 60u, 120u)
+                                            : (use_skip ? 60u : std::clamp(cap, 15u, 60u));
+        const auto sim_period = std::chrono::microseconds(1000000u / sim_hz);
         auto now = clock::now();
         if (!br::host::g_pace_init) {
             br::host::g_next_pace = now;
@@ -188,15 +188,15 @@ void Pace() {
             sleep_ms = std::chrono::duration<double, std::milli>(clock::now() - now).count();
             br::host::g_consec_skips = 0;
         } else {
-            // Overran this tick -> NEVER sleep, and NEVER accumulate > 1 frame of catch-up debt!
+            // Overran this tick -> reset deadline cleanly to `now` (fixes 39 FPS sawtooth skip/sleep oscillation
+            // on Adreno 505 / Snapdragon 439 where clamping to `now - sim_period` kept the pacer permanently behind!)
             overran = true;
             auto lag_us = std::chrono::duration_cast<std::chrono::microseconds>(now - br::host::g_next_pace).count();
             if (lag_us > sim_period.count()) {
-                // Clamp debt to at most 1 single frame (16.67ms) so stalls NEVER trigger 3x-5x turbo bursts!
-                br::host::g_next_pace = now - sim_period;
+                br::host::g_next_pace = now;
             }
-            // Smart Auto Frame Skip: only skip at most 1 frame when meaningfully behind (>= 8ms over 16.67ms)
-            if (use_skip && cap > 30 && lag_us >= 8000 && br::host::g_consec_skips == 0) {
+            // Smart Auto Frame Skip: only skip 1 frame when genuinely behind by >= 1 full frame period
+            if (use_skip && cap > 30 && cap <= 60 && lag_us >= sim_period.count() && br::host::g_consec_skips == 0) {
                 skip_next = true;
                 br::host::g_consec_skips = 1;
             } else {
@@ -228,8 +228,10 @@ void Pace() {
     if (overran) s_over++;
     double span = std::chrono::duration<double>(done - s_win_start).count();
     if (span >= 2.0) {
+        const double target_hz = (cap > 60u) ? double(cap)
+                                             : ((cap != 0 && !use_skip && cap <= 30) ? double(cap) : 60.0);
         LOGR("perf: %.1f fps (%.1f ticks/s %.0f%%) cap=%u skip=%d scale=%u%% | avg %.1f ms max %.1f ms | sleep %.1f ms | over %u/%u",
-             s_rendered / span, s_ticks / span, (s_ticks / span) * (100.0 / 60.0), cap, int(use_skip), cfg.render_scale,
+             s_rendered / span, s_ticks / span, (s_ticks / span) * (100.0 / target_hz), cap, int(use_skip), cfg.render_scale,
              s_sum_ms / s_ticks, s_max_ms, s_slept_ms / s_ticks, s_over, s_ticks);
         s_win_start = done;
         s_ticks = s_rendered = s_over = 0;

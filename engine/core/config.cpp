@@ -107,6 +107,7 @@ void Save() {
     out << "[cheats]\n";
     out << "unlimited_health = " << (g_cfg.unlimited_health ? "true" : "false") << "\n";
     out << "unlimited_mana = " << (g_cfg.unlimited_mana ? "true" : "false") << "\n";
+    SyncToAppSettings();
 }
 
 void SyncToAppSettings() {
