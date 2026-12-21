@@ -33,7 +33,7 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr uint32_t kHsdBias = 0x20u;
-constexpr uint32_t kMaxTriangles = 10000u;
+constexpr uint32_t kMaxTriangles = 12000u;
 constexpr uint32_t kMaxBonesPerPobj = 10u;
 constexpr uint32_t kMaxTrisPerStrip = 250u;  // 750 verts << int16_t max (32767); keeps draw calls low on mobile GPUs
 
@@ -630,45 +630,84 @@ void DecimateIfTooHeavy(ImpModel& model) {
         hi.x = std::max(hi.x, v.pos.x); hi.y = std::max(hi.y, v.pos.y); hi.z = std::max(hi.z, v.pos.z);
     }
     float span = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 1e-4f});
-    // Iteratively coarsen grid until triangles fit comfortably inside Xbox 64 MB budget
-    for (float grid_n : {110.0f, 82.0f, 62.0f, 48.0f, 36.0f}) {
+    // Iteratively coarsen grid until triangles fit comfortably inside Xbox 64 MB budget.
+    // UV-seam-aware clustering: vertices in different UV atlas islands NEVER share a UV coordinate
+    // (eliminating "zebra" texture streaks across UV seams), while sharing the exact same welded 3D
+    // cell position so seams remain 100% watertight with zero cracks!
+    for (float grid_n : {104.0f, 80.0f, 64.0f, 50.0f, 38.0f, 30.0f}) {
         if (model.tris.size() <= kMaxTriangles) break;
         float inv_cell = grid_n / span;
+        struct PosKey {
+            int32_t x, y, z;
+            bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; }
+        };
+        struct PosKeyHash {
+            size_t operator()(const PosKey& k) const {
+                uint64_t h = uint64_t(uint32_t(k.x)) * 73856093ull ^
+                             uint64_t(uint32_t(k.y)) * 19349663ull ^
+                             uint64_t(uint32_t(k.z)) * 83492791ull;
+                return size_t(h ^ (h >> 32));
+            }
+        };
         struct Key {
-            int32_t x, y, z, m;
-            bool operator==(const Key& o) const { return x == o.x && y == o.y && z == o.z && m == o.m; }
+            int32_t x, y, z, m, uq, vq;
+            bool operator==(const Key& o) const {
+                return x == o.x && y == o.y && z == o.z && m == o.m && uq == o.uq && vq == o.vq;
+            }
         };
         struct KeyHash {
             size_t operator()(const Key& k) const {
                 uint64_t h = uint64_t(uint32_t(k.x)) * 73856093ull ^
                              uint64_t(uint32_t(k.y)) * 19349663ull ^
                              uint64_t(uint32_t(k.z)) * 83492791ull ^
-                             uint64_t(uint32_t(k.m)) * 2654435761ull;
+                             uint64_t(uint32_t(k.m)) * 2654435761ull ^
+                             uint64_t(uint32_t(k.uq)) * 40503ull ^
+                             uint64_t(uint32_t(k.vq)) * 12289ull;
                 return size_t(h ^ (h >> 32));
             }
         };
+        // Pre-average welded 3D position per spatial cell so UV seam splits stay watertight
+        struct PosAccum { Vec3 sum{}; uint32_t cnt = 0; };
+        std::unordered_map<PosKey, PosAccum, PosKeyHash> pos_cells;
+        pos_cells.reserve(model.verts.size() / 4);
+        for (const auto& v : model.verts) {
+            PosKey pk{
+                int32_t(std::floor((v.pos.x - lo.x) * inv_cell)),
+                int32_t(std::floor((v.pos.y - lo.y) * inv_cell)),
+                int32_t(std::floor((v.pos.z - lo.z) * inv_cell)),
+            };
+            auto& acc = pos_cells[pk];
+            acc.sum = acc.sum + v.pos;
+            acc.cnt++;
+        }
+
         std::unordered_map<Key, uint32_t, KeyHash> cell_to_v;
         std::vector<ImpVertex> new_verts;
         std::vector<uint32_t> counts;
+        std::vector<PosKey> vert_pkeys;
         std::vector<ImpTri> new_tris;
         new_tris.reserve(model.tris.size());
 
         auto map_v = [&](uint32_t old_i, int mat_i) -> uint32_t {
             const auto& v = model.verts[old_i];
+            int32_t cx = int32_t(std::floor((v.pos.x - lo.x) * inv_cell));
+            int32_t cy = int32_t(std::floor((v.pos.y - lo.y) * inv_cell));
+            int32_t cz = int32_t(std::floor((v.pos.z - lo.z) * inv_cell));
             Key k{
-                int32_t(std::floor((v.pos.x - lo.x) * inv_cell)),
-                int32_t(std::floor((v.pos.y - lo.y) * inv_cell)),
-                int32_t(std::floor((v.pos.z - lo.z) * inv_cell)),
-                mat_i,
+                cx, cy, cz, mat_i,
+                int32_t(std::floor(v.uv.x * 24.0f)),
+                int32_t(std::floor(v.uv.y * 24.0f)),
             };
             auto [it, inserted] = cell_to_v.emplace(k, uint32_t(new_verts.size()));
             if (inserted) {
                 new_verts.push_back(v);
                 counts.push_back(1);
+                vert_pkeys.push_back({cx, cy, cz});
             } else {
                 uint32_t ni = it->second;
-                new_verts[ni].pos = new_verts[ni].pos + v.pos;
                 new_verts[ni].nrm = new_verts[ni].nrm + v.nrm;
+                new_verts[ni].uv.x += v.uv.x;
+                new_verts[ni].uv.y += v.uv.y;
                 counts[ni]++;
             }
             return it->second;
@@ -678,12 +717,19 @@ void DecimateIfTooHeavy(ImpModel& model) {
             uint32_t a = map_v(t.i0, t.mat_idx);
             uint32_t b = map_v(t.i1, t.mat_idx);
             uint32_t c = map_v(t.i2, t.mat_idx);
-            if (a != b && b != c && a != c) new_tris.push_back({a, b, c, t.mat_idx});
+            if (a != b && b != c && a != c) {
+                // Skip triangles whose welded 3D positions collapsed onto the same spatial cell
+                if (vert_pkeys[a] == vert_pkeys[b] || vert_pkeys[b] == vert_pkeys[c] || vert_pkeys[a] == vert_pkeys[c]) continue;
+                new_tris.push_back({a, b, c, t.mat_idx});
+            }
         }
         for (size_t i = 0; i < new_verts.size(); ++i) {
+            const auto& acc = pos_cells[vert_pkeys[i]];
+            new_verts[i].pos = acc.sum * (1.0f / float(acc.cnt));
             float inv = 1.0f / float(counts[i]);
-            new_verts[i].pos = new_verts[i].pos * inv;
             new_verts[i].nrm = Normalize(new_verts[i].nrm);
+            new_verts[i].uv.x *= inv;
+            new_verts[i].uv.y *= inv;
         }
         if (new_tris.size() >= 200) {
             model.verts = std::move(new_verts);
@@ -842,7 +888,11 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
     // 1. Walk JObj hierarchy & compute world + inverse-world matrices + verify stored inv_mtx
     std::unordered_set<uint32_t> visited;
     std::vector<uint32_t> jobj_order;
-    auto walk_j = [&](auto&& self, uint32_t ptr, const Mat4& parent_m) -> void {
+    std::unordered_map<uint32_t, uint32_t> jobj_parent;
+    std::unordered_map<uint32_t, int> jobj_depth;
+    std::unordered_map<uint32_t, bool> jobj_has_child;
+    float max_jobj_y = 0.0f;
+    auto walk_j = [&](auto&& self, uint32_t ptr, const Mat4& parent_m, uint32_t parent_ptr, int depth) -> void {
         if (!ptr || visited.count(ptr) || kHsdBias + ptr + 0x40 > reloc_off) return;
         visited.insert(ptr);
         uint32_t flags = ReadU32(d, kHsdBias + ptr + 0x04);
@@ -857,6 +907,10 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
         info.jobj_flags[ptr] = flags;
         info.world_mtx[ptr] = wm;
         info.inv_world_mtx[ptr] = InvertAffine(wm);
+        jobj_parent[ptr] = parent_ptr;
+        jobj_depth[ptr] = depth;
+        jobj_has_child[ptr] = (child != 0);
+        max_jobj_y = std::max(max_jobj_y, wm.m[1][3]);
         if (invp && kHsdBias + invp + 48 <= reloc_off) {
             Mat4 stored{};
             for (int r = 0; r < 3; ++r)
@@ -871,10 +925,45 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
         }
         if (dobj) info.jobjs_with_dobj.push_back(ptr);
         jobj_order.push_back(ptr);
-        self(self, child, wm);
-        self(self, nxt, parent_m);
+        self(self, child, wm, ptr, depth + 1);
+        self(self, nxt, parent_m, parent_ptr, depth);
     };
-    walk_j(walk_j, info.root_jobj, Mat4{});
+    walk_j(walk_j, info.root_jobj, Mat4{}, 0u, 0);
+
+    // Build clean bone collapse map so custom models don't deform on fighter-specific facial bones
+    // (jaw snarl, eyeballs, mouth, hair strands under depth-9 Head bone) or individual finger phalanges (depth >= 14).
+    uint32_t head_jobj = 0;
+    for (uint32_t ptr : jobj_order) {
+        if (jobj_depth[ptr] == 9 && jobj_has_child[ptr]) {
+            const Mat4& wm = info.world_mtx[ptr];
+            if (std::fabs(wm.m[0][3]) < 0.35f && wm.m[1][3] > max_jobj_y * 0.78f) {
+                head_jobj = ptr;
+                break;
+            }
+        }
+    }
+    auto collapse_bone = [&](uint32_t jb) -> uint32_t {
+        if (!jb || !info.world_mtx.count(jb)) return jb;
+        // 1. Collapse all descendants of Head bone (jaw/eyes/mouth/bangs) onto solid Head bone
+        if (head_jobj) {
+            uint32_t cur = jb;
+            for (int hop = 0; hop < 8 && cur; ++hop) {
+                if (cur == head_jobj) return head_jobj;
+                auto it = jobj_parent.find(cur);
+                cur = (it != jobj_parent.end()) ? it->second : 0u;
+            }
+        }
+        // 2. Collapse deep finger phalanges (depth >= 14, |x| > 28% height) onto depth-13 Palm/Hand bone
+        if (jobj_depth[jb] >= 14 && std::fabs(info.world_mtx[jb].m[0][3]) > max_jobj_y * 0.28f) {
+            uint32_t cur = jb;
+            while (cur && jobj_depth[cur] > 13) {
+                auto it = jobj_parent.find(cur);
+                cur = (it != jobj_parent.end()) ? it->second : 0u;
+            }
+            if (cur && info.world_mtx.count(cur)) return cur;
+        }
+        return jb;
+    };
 
     auto dist2_to_bone = [&](Vec3 p, uint32_t jp) -> float {
         auto it = info.world_mtx.find(jp);
@@ -1018,6 +1107,7 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
                                         // Reject outlier/prop/corrupt vertices far (> 5.0 units) from their owning bone
                                         if (owner_jobj == info.root_jobj) continue;
                                         if (dist2_to_bone(p, owner_jobj) > 25.0f) continue;
+                                        owner_jobj = collapse_bone(owner_jobj);
                                         info.ref_points.push_back({p, owner_jobj});
                                         info.bbox_min.x = std::min(info.bbox_min.x, p.x);
                                         info.bbox_min.y = std::min(info.bbox_min.y, p.y);
