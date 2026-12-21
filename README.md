@@ -1,14 +1,38 @@
 # Bloody Roar: Extreme (USA) — Native Android ARM64 Port
 
-An unofficial native Android (arm64-v8a, Vulkan 1.1+) port of the original Xbox game ***Bloody Roar: Extreme*** (USA, Title ID `0x48550001`, XDK `5233`), built via static recompilation of `default.xbe` using [XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp).
+An unofficial native Android (`arm64-v8a`, Vulkan 1.1+) port of the original Xbox game ***Bloody Roar: Extreme*** (USA, Title ID `0x48550001`, XDK `5233`), built via static recompilation of `default.xbe` using [XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp).
 
-> No game assets or recompiled code are included in this repository. Place your own legally dumped `Bloody Roar - Extreme (USA).iso` (SHA-1 of `default.xbe`: `e58541178170e32ba71babce2c9ccf905bdb4db4`) inside `/storage/emulated/0/BloodyRoar/` (old `/Project/` folders are migrated automatically on first launch). If the folder or ISO is missing, the app shows an instruction popup with a built-in ISO picker.
+> No game assets or recompiled code are included in this repository. Place your own legally dumped `Bloody Roar - Extreme (USA).iso` (SHA-1 of `default.xbe`: `e58541178170e32ba71babce2c9ccf905bdb4db4`) inside `/storage/emulated/0/BloodyRoar/` (old `/Project/` folders are migrated automatically on first launch). If the folder or ISO is missing, the app shows a setup popup with a built-in ISO picker.
+
+---
+
+## What's New in `v2.0.0`
+
+- **Built-in In-App Human 3D Model Mod Loader & Auto-Rigger (`.GLB` / `.OBJ`)**:
+  - Import custom humanoid `.glb` (with embedded textures) or `.obj` models directly on Android from the in-game **MODS** tab — no PC or Blender rigging required!
+  - Automatically decodes textures and encodes crisp **DXT1** (`1024×1024` for single-material models, `512×512` for multi-material) directly into the game's runtime `fpack/chr/<char><slot>.fpk` archive under `/storage/emulated/0/BloodyRoar/mods/fpack/chr/` without modifying your ISO.
+  - **Smart Auto-Rigging & Weight Transfer**:
+    - Supports both **T-pose** and **A-pose** models (including short/petite arms) via a per-side marching arm tracker that locks shoulder→elbow→forearm→hand vertices onto the target fighter's arm bones.
+    - **Dress / Ballgown & Tall Hat Safe**: detects floor-length gowns so models stay facing `+Z` forward (no 180° flip) and smoothly rigs lower skirts to pelvis + thighs without tearing during kicks.
+    - **Zero Cross-Leg Stretching & Clean UV Seams**: lower-body midline split during UV-seam-aware 1-pass precision decimation (up to `16,000` triangles), shared smooth normals, facial/finger sub-bone collapse, and a cross-leg seam guard (`CrossLegTris = 0`).
+    - Includes **Character**, **Costume Slot** (`P1` / `P2` / `Both`), **Rot Y** (`0°/90°/180°/270°`), **Scale %**, and **Reset Character / Reset All Mods** controls.
+- **Loose-File Mod Loader (`/storage/emulated/0/BloodyRoar/mods/`)**:
+  - Any file placed inside `mods/` overrides the corresponding asset from the mounted Xbox ISO at runtime.
+- **Widescreen Full-Screen Transitions**:
+  - Fixed black fade/transition overlays so screen transitions fill the full widescreen display cleanly without letterboxing gaps.
+- **Mobile Vulkan 1.1+ Optimizations (Mali & Adreno)**:
+  - Streamlined render pass / pipeline caching and tight PObj draw-call packing (`~15–20` PObjs per custom model) for smooth **60 FPS** gameplay on mid/low-end mobile GPUs (including Mali-G57).
+- **Refreshed Controls & Minimalist UI**:
+  - New **Ink-Sketch** action button theme (`BrInkButtonAtlas`) alongside existing button styles.
+  - **`<` / `>` Opacity Steppers** in the `CONTROLS` tab so button opacity can be finely decreased or increased.
+  - **Touch Controls Toggle** for physical gamepad/handheld players + **`L3 + R3`** quick menu shortcut.
+  - Removed broken legacy cheat toggles for a cleaner, more stable `SYSTEM` menu.
 
 ---
 
 ## Modular Architecture
 
-Built from scratch with a clean separation between the C++ host engine and the native Android Liquid Glass frontend:
+Clean separation between the C++20 native engine and the Android frontend:
 
 ```
 BloodyRoarExtreme-Port/
@@ -18,42 +42,41 @@ BloodyRoarExtreme-Port/
 │   └── xdk/5233/layout.toml      # Disassembly-verified CDevice/DSound/XPP struct offsets
 ├── engine/                       # Native C++20 host (libbrextreme.so)
 │   ├── compat/                   # Android API 29 bionic + ARM64 shims
-│   ├── core/                     # config, cheats, logger, ISO storage, SDL3 host, JNI bridge
+│   ├── core/                     # config, logger, ISO storage, SDL3 host, JNI bridge
+│   ├── mods/                     # In-app Human 3D (.GLB/.OBJ) auto-rigger, DXT1 encoder & FPK repacker
 │   ├── video/                    # Vulkan 1.1 backend, glslang SPIR-V cache, ARM64 GPU queue, XDK 5233 D3D8 ext
 │   ├── audio/                    # SDL3 stereo float audio output with live volume/mute
 │   ├── input/                    # Unified physical SDL3 gamepad + touch/3D stick hub + game hooks
 │   └── entry/                    # SDL3 entry point & guest boot thread
-└── android/                      # Native Android Liquid Glass frontend (com.brextreme.port)
+└── android/                      # Native Android frontend (com.brextreme.port)
     └── src/main/java/com/brextreme/port/
-        ├── GameActivity.java         # Direct-boot SDL3 Vulkan activity + HUD + overlays + ISO picker
-
-        ├── ConsoleOverlayMenu.java   # Center overlay (PERFORMANCE/CONTROLS/AUDIO/SYSTEM/LOGS) + Cheat Mode
-        ├── ProjectStorage.java       # Unified /storage/emulated/0/BloodyRoar/ ISO, log, config & save manager
+        ├── GameActivity.java         # Direct-boot SDL3 Vulkan activity + HUD + overlays + ISO/model picker
+        ├── ConsoleOverlayMenu.java   # Center overlay (PERFORMANCE / CONTROLS / AUDIO / MODS / SYSTEM / LOGS)
+        ├── LiquidGlassPadView.java   # Touch controls + interactive drag/resize layout editor
+        ├── BrInkButtonAtlas.java     # Ink-sketch fighting game button icons
+        ├── IwakButtonAtlas.java      # Alternative button style atlas
+        ├── ProjectStorage.java       # Unified /storage/emulated/0/BloodyRoar/ ISO, mods, logs, config & saves
         ├── SettingsStore.java        # Persistent settings synced live with native engine
-        └── NativeEngine.java         # JNI bridge
+        └── NativeEngine.java         # JNI bridge (settings, layout, image decode & 3D model importer)
 ```
 
 ---
 
 ## Features
 
-
-  - Built-in **Interactive Layout Editor** (drag to move, adjust size, reset; saved to `/storage/emulated/0/BloodyRoar/config/layout.json`).
+- **In-App 3D Character Mod Loader (`MODS` tab)**:
+  - Pick any `.glb` or `.obj` humanoid file directly on Android, auto-rig it onto any Bloody Roar human fighter skeleton, and apply with a single tap (restart match to load).
+  - Non-destructive: stored in `/storage/emulated/0/BloodyRoar/mods/fpack/chr/` and removable anytime with **Reset**.
+- **Touch Controls & Interactive Layout Editor**:
+  - Drag to reposition, resize, adjust opacity with **`<` / `>`** steppers, or toggle touch controls completely off for physical controllers (`layout.json`).
 - **Console Overlay Menu**:
-  - Centered modal with 5 tabs: **PERFORMANCE**, **CONTROLS**, **AUDIO**, **SYSTEM**, **LOGS**.
-  - Navigable via **Touch** OR **Physical Gamepad** (`D-Pad` move/adjust, `A` confirm, `LB/RB` switch tabs, `B`/`Start` resume).
+  - Centered modal with **PERFORMANCE**, **CONTROLS**, **AUDIO**, **MODS**, **SYSTEM**, and **LOGS** tabs.
+  - Fully navigable via **Touch** or **Physical Gamepad** (`D-Pad` move/adjust, `A` confirm, `LB/RB` switch tabs, `L3+R3` open/close, `B`/`Start` resume).
 - **Button Macros**:
-  - `CONTROLS` tab has `Macro A / B / X / Y` entries: `OFF (1x)` or `2x`–`5x` quick presses per single tap.
-  - Works for both on-screen buttons and physical gamepad face buttons (auto-disabled while the overlay is open).
-- **Competitive Cheat Mode 😂**: << NOT WORKED
-  - `SYSTEM` tab toggle named `Cheat Mode 😂`. When `ON`, the engine forces the game's built-in `CHEATS = ON`, `MAX DIFFICULTY = ON` and `COM STRENGTH = 8` by patching guest memory every frame (turning it off restores the original values).
-- **Direct Boot + Unified Internal Storage (`/storage/emulated/0/BloodyRoar/`)**:
-  - The app opens straight into gameplay (no launcher screen); settings stay available in the in-game overlay.
-  - Auto-mounts `Bloody Roar - Extreme (USA).iso` directly without copying.
-  - Writes live logs directly alongside the ISO:
-    - `/storage/emulated/0/BloodyRoar/bloodyroar.log` (live-flushed latest run)
-    - `/storage/emulated/0/BloodyRoar/logs/bloodyroar_NNN.log` (rotated archives)
-  - Stores Xbox HDD saves in `/storage/emulated/0/BloodyRoar/hdd/` and configs in `/storage/emulated/0/BloodyRoar/config/`.
+  - `CONTROLS` tab includes `Macro A / B / X / Y` (`OFF (1x)` or `2x`–`5x` rapid presses per tap) for both touch and physical gamepad buttons.
+- **Direct Boot + Unified Storage (`/storage/emulated/0/BloodyRoar/`)**:
+  - Boots straight into the game and auto-mounts `Bloody Roar - Extreme (USA).iso` directly without copying.
+  - Writes live logs (`/storage/emulated/0/BloodyRoar/bloodyroar.log` + rotated `/logs/`), Xbox HDD saves (`/hdd/`), configs (`/config/`), and mods (`/mods/`).
 
 ---
 
@@ -61,9 +84,9 @@ BloodyRoarExtreme-Port/
 
 | Device / GPU | Settings | Result |
 | --- | --- | --- |
-| Mali-G57 MP1 (arm64-v8a) | Balanced preset (100% render scale, 60 FPS cap, auto frame skip) | **40–60 FPS** |
+| Mali-G57 MP1 (`arm64-v8a`) | Balanced preset (100% scale, 60 FPS cap, Mali/Adreno Vulkan opts) | **Up to 60 FPS** (including 16K-tri custom 3D mods) |
 
-Lower-end GPUs can use the `Low-End (30 FPS)` preset (75% scale, 30 FPS, frame skip on); the Fast/Skip and Vulkan TBDR paths come from the low-end optimizations in the engine. Results vary with thermal throttling and the chosen resolution/FPS cap.
+Lower-end GPUs can use the `Low-End (30 FPS)` preset (75% scale, 30 FPS cap, auto frame skip). Results vary with thermal throttling and chosen resolution/FPS cap.
 
 ---
 
@@ -78,6 +101,6 @@ Lower-end GPUs can use the `Low-End (30 FPS)` preset (75% scale, 30 FPS, frame s
 3. Output APK: `android/build/outputs/apk/release/android-release.apk`.
 
 ### GitHub Actions CI
-The only required secret is `XBE_KEY` (used to decrypt `ci/default.xbe.enc`). The release keystore is bundled at `ci/release.jks` and wired directly by the workflow, so no keystore secrets are needed.
+The only required secret is `XBE_KEY` (used to decrypt `ci/default.xbe.enc`). The release keystore is bundled at `ci/release.jks` and wired directly by the workflow.
 
-To publish: open **Actions → Build Bloody Roar Extreme APK → Run workflow**, select the **`main`** branch and fill `release_tag` with e.g. `v1.0.1`. CI builds from `main` and publishes a GitHub Release under that tag. Leaving `release_tag` empty produces a dev artifact without a release. Do not dispatch from the old `v1.0.0` tag ref (it contains the pre-fix workflow).
+To publish: open **Actions → Build Bloody Roar Extreme APK → Run workflow**, select **`main`**, and set `release_tag` (e.g. `v2.0.0`). Leaving `release_tag` empty builds a dev artifact without creating a release.
