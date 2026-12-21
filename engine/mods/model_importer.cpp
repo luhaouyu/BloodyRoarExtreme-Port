@@ -996,10 +996,18 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
 // ------------------------------------------------------------ Auto-Align & Auto-Rig (Weight Transfer)
 
 void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptions& opts, uint32_t& out_bones_used) {
-    // 1. Apply optional Y-rotation first
-    float rad = float(opts.rot_y_deg % 360) * (kPi / 180.0f);
-    float cr = std::cos(rad), sr = std::sin(rad);
-    if (opts.rot_y_deg % 360 != 0) {
+    // 1. Auto-detect T-pose arm axis: Bloody Roar fighters have arms stretched along X (span_x > span_z).
+    // Many Sketchfab/Tripo3D .glb exports have arms stretched along Z; auto-rotate +90 deg so T-pose aligns!
+    Vec3 raw_lo{1e9f, 1e9f, 1e9f}, raw_hi{-1e9f, -1e9f, -1e9f};
+    for (const auto& v : model.verts) {
+        raw_lo.x = std::min(raw_lo.x, v.pos.x); raw_hi.x = std::max(raw_hi.x, v.pos.x);
+        raw_lo.z = std::min(raw_lo.z, v.pos.z); raw_hi.z = std::max(raw_hi.z, v.pos.z);
+    }
+    int auto_rot = ((raw_hi.z - raw_lo.z) > (raw_hi.x - raw_lo.x) * 1.45f) ? 90 : 0;
+    int total_rot = (auto_rot + opts.rot_y_deg) % 360;
+    if (total_rot != 0) {
+        float rad = float(total_rot) * (kPi / 180.0f);
+        float cr = std::cos(rad), sr = std::sin(rad);
         for (auto& v : model.verts) {
             float x = v.pos.x * cr + v.pos.z * sr;
             float z = -v.pos.x * sr + v.pos.z * cr;
@@ -1158,32 +1166,33 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
         uint32_t tex_data_ptr = b.Alloc(0x20u + mat.dxt1.size(), 32);
         std::memcpy(b.data.data() + tex_data_ptr + 0x20u, mat.dxt1.data(), mat.dxt1.size());
 
-        // 3. Append ImageDesc (0x18 bytes)
-        uint32_t img_desc_ptr = b.Alloc(0x18u, 4);
+        // 3. Append ImageDesc (0x20 bytes zero-padded)
+        uint32_t img_desc_ptr = b.Alloc(0x20u, 4);
         b.PutPtrAlways(img_desc_ptr + 0x00u, tex_data_ptr);
         b.PutU32(img_desc_ptr + 0x04u, (uint32_t(th) << 16) | uint32_t(tw));
         b.PutU32(img_desc_ptr + 0x08u, 0x0Cu);  // D3DFMT_DXT1
 
-        // 4. Clone template TObj (0x5C bytes) & point +0x4C to our ImageDesc
-        uint32_t tobj_ptr = b.Alloc(0x5Cu, 4);
+        // 4. Clone template TObj (0x60 bytes zero-padded so +0x5C is cleanly 0) & point +0x4C to our ImageDesc
+        uint32_t tobj_ptr = b.Alloc(0x60u, 4);
         std::memcpy(b.data.data() + tobj_ptr, orig_raw.data() + kHsdBias + orig.template_tobj, 0x5Cu);
         b.PutPtrAlways(tobj_ptr + 0x4Cu, img_desc_ptr);
 
-        // 5. Append clean neutral white Material (0x14 bytes)
-        uint32_t mat_ptr = b.Alloc(0x14u, 4);
+        // 5. Append clean neutral white Material (0x18 bytes zero-padded)
+        uint32_t mat_ptr = b.Alloc(0x18u, 4);
         b.PutU32(mat_ptr + 0x00u, 0xFF808080u);  // ambient
         b.PutU32(mat_ptr + 0x04u, 0xFFFFFFFFu);  // diffuse
         b.PutU32(mat_ptr + 0x08u, 0xFF404040u);  // specular
         b.PutF32(mat_ptr + 0x0Cu, 1.0f);         // alpha
         b.PutF32(mat_ptr + 0x10u, 32.0f);        // shininess
 
-        // 6. Append MObj (0x14 bytes)
-        uint32_t mobj_ptr = b.Alloc(0x14u, 4);
+        // 6. Append MObj (0x18 bytes! +0x14 MUST be 0 = null HSD_PEDesc so alpha/Z tests never discard fragments!)
+        uint32_t mobj_ptr = b.Alloc(0x18u, 4);
         b.PutU32(mobj_ptr + 0x00u, 0u);
         b.PutU32(mobj_ptr + 0x04u, orig.template_mobj_rm);
         b.PutPtrAlways(mobj_ptr + 0x08u, tobj_ptr);
         b.PutPtrAlways(mobj_ptr + 0x0Cu, mat_ptr);
         b.PutU32(mobj_ptr + 0x10u, 0u);
+        b.PutU32(mobj_ptr + 0x14u, 0u);
 
         // 7. Sort triangles by primary bone for tight 10-bone PObj bucket packing
         std::sort(tlist.begin(), tlist.end(), [&](const ImpTri& a, const ImpTri& b_t) {
@@ -1205,7 +1214,7 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
                 if (!bk.bone_slot.count(b0)) add++;
                 if (b1 != b0 && !bk.bone_slot.count(b1)) add++;
                 if (b2 != b0 && b2 != b1 && !bk.bone_slot.count(b2)) add++;
-                return bk.bones.size() + add <= kMaxBonesPerPobj && bk.tris.size() < 4000;
+                return bk.bones.size() + add <= kMaxBonesPerPobj && bk.tris.size() < 800;
             };
             if (buckets.empty() || !fits(buckets.back())) buckets.emplace_back();
             auto& bk = buckets.back();
@@ -1268,12 +1277,12 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
                 b.PutPtrAlways(so + 0x28u, vb_ptr);
             }
 
-            // 7d. PObj (0x18 bytes)
+            // 7d. PObj (0x18 bytes; 0x2002 = double-sided so CW/CCW Sketchfab winding never culls away!)
             uint32_t pobj_ptr = b.Alloc(0x18u, 4);
             b.PutU32(pobj_ptr + 0x00u, 0u);
             b.PutU32(pobj_ptr + 0x04u, 0u);  // linked below
             b.PutPtrAlways(pobj_ptr + 0x08u, orig.template_vdesc);
-            b.PutU32(pobj_ptr + 0x0Cu, (nstrips << 16) | 0xA002u);
+            b.PutU32(pobj_ptr + 0x0Cu, (nstrips << 16) | 0x2002u);
             b.PutPtrAlways(pobj_ptr + 0x10u, disp_ptr);
             b.PutPtrAlways(pobj_ptr + 0x14u, env_arr_ptr);
             pobj_ptrs.push_back(pobj_ptr);
