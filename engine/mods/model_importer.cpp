@@ -33,9 +33,9 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr uint32_t kHsdBias = 0x20u;
-constexpr uint32_t kMaxTriangles = 20000u;
+constexpr uint32_t kMaxTriangles = 10000u;
 constexpr uint32_t kMaxBonesPerPobj = 10u;
-constexpr uint32_t kMaxTrisPerStrip = 50u;  // 150 verts <= original max 157
+constexpr uint32_t kMaxTrisPerStrip = 250u;  // 750 verts << int16_t max (32767); keeps draw calls low on mobile GPUs
 
 // ------------------------------------------------------------ Math Helpers
 
@@ -1162,13 +1162,18 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
         }
         EncodeDxt1(rgba.data(), tw, th, mat.dxt1);
 
-        // 2. Append DXT1 texture (with 32-byte zero D3DTexture placeholder header!)
-        uint32_t tex_data_ptr = b.Alloc(0x20u + mat.dxt1.size(), 32);
-        std::memcpy(b.data.data() + tex_data_ptr + 0x20u, mat.dxt1.data(), mat.dxt1.size());
+        // 2. Append DXT1 texture matching HSD_TObjLoadTexture (0x25D60..0x25DC1):
+        //    - tex_hdr_ptr (0x24 bytes): 0x20 zero bytes for runtime D3DTexture header, followed at +0x20
+        //      by a RELOCATED pointer to the 128-byte-aligned DXT1 pixel buffer!
+        //    - tex_pix_ptr: 128-byte-aligned DXT1 blocks (HSD_Archive aligns data block to 128 bytes at 0x11C67).
+        uint32_t tex_hdr_ptr = b.Alloc(0x24u, 4);
+        uint32_t tex_pix_ptr = b.Alloc(mat.dxt1.size(), 128);
+        std::memcpy(b.data.data() + tex_pix_ptr, mat.dxt1.data(), mat.dxt1.size());
+        b.PutPtrAlways(tex_hdr_ptr + 0x20u, tex_pix_ptr);
 
         // 3. Append ImageDesc (0x20 bytes zero-padded)
         uint32_t img_desc_ptr = b.Alloc(0x20u, 4);
-        b.PutPtrAlways(img_desc_ptr + 0x00u, tex_data_ptr);
+        b.PutPtrAlways(img_desc_ptr + 0x00u, tex_hdr_ptr);
         b.PutU32(img_desc_ptr + 0x04u, (uint32_t(th) << 16) | uint32_t(tw));
         b.PutU32(img_desc_ptr + 0x08u, 0x0Cu);  // D3DFMT_DXT1
 
@@ -1214,7 +1219,7 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
                 if (!bk.bone_slot.count(b0)) add++;
                 if (b1 != b0 && !bk.bone_slot.count(b1)) add++;
                 if (b2 != b0 && b2 != b1 && !bk.bone_slot.count(b2)) add++;
-                return bk.bones.size() + add <= kMaxBonesPerPobj && bk.tris.size() < 800;
+                return bk.bones.size() + add <= kMaxBonesPerPobj && bk.tris.size() < 2000;
             };
             if (buckets.empty() || !fits(buckets.back())) buckets.emplace_back();
             auto& bk = buckets.back();
@@ -1305,8 +1310,7 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
         b.PutPtrAlways(dobj_ptrs[i] + 0x04u, dobj_ptrs[i + 1]);
     }
 
-    // Clear original DObjs on all other JObjs (and remove their reloc slots so 0 is never relocated!),
-    // and hook root_jobj->dobj to our custom DObj chain!
+    // Clear original DObjs on all non-root JObjs (and remove their reloc slots so 0 is never relocated!).
     for (uint32_t jptr : orig.jobjs_with_dobj) {
         if (jptr != orig.root_jobj) {
             uint32_t slot = jptr + 0x10u;
@@ -1316,7 +1320,21 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
             }
         }
     }
-    b.PutPtrAlways(orig.root_jobj + 0x10u, dobj_ptrs[0]);
+    // CRITICAL (verified from default.xbe 0x6DB00 / 0x6DC0E / 0x6DE37 / 0x6DF36):
+    // Bloody Roar Extreme reserves DObj[0] on root_jobj as the fighter's shadow volume!
+    // During the main render pass (0x6DC0E), the game calls HSD_DObjSetFlags(DObj[0], DOBJ_HIDDEN)
+    // and only displays DObj[1..N]. During the shadow pass (0x6DE37), it displays ONLY DObj[0].
+    // Therefore we MUST preserve original DObj[0] at root_jobj->dobj and link DObj[0]->next
+    // to our custom dobj_ptrs[0] (so our custom model sits at DObj[1..N] and gets rendered with full texture,
+    // while keeping a lightweight floor shadow!).
+    uint32_t orig_dobj0 = ReadU32(orig_raw, kHsdBias + orig.root_jobj + 0x10u);
+    if (orig_dobj0 != 0 && orig_dobj0 + 0x10u <= orig.data_sz) {
+        b.PutPtrAlways(orig_dobj0 + 0x04u, dobj_ptrs[0]);
+    } else {
+        uint32_t dummy_shadow = b.Alloc(0x10u, 4);
+        b.PutPtrAlways(dummy_shadow + 0x04u, dobj_ptrs[0]);
+        b.PutPtrAlways(orig.root_jobj + 0x10u, dummy_shadow);
+    }
     std::sort(b.relocs.begin(), b.relocs.end());
 
     // Assemble final HSD .dat file: [0x20 header] + [data] + [relocs] + [original footer]
