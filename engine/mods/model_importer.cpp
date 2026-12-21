@@ -630,23 +630,33 @@ void DecimateIfTooHeavy(ImpModel& model) {
         hi.x = std::max(hi.x, v.pos.x); hi.y = std::max(hi.y, v.pos.y); hi.z = std::max(hi.z, v.pos.z);
     }
     float span = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 1e-4f});
+    float raw_h = std::max(hi.y - lo.y, 1e-4f);
+    bool z_is_lat = (hi.z - lo.z) > (hi.x - lo.x) * 1.45f;
+    float lat_mid = z_is_lat ? 0.5f * (lo.z + hi.z) : 0.5f * (lo.x + hi.x);
+    float leg_split_y = lo.y + 0.48f * raw_h;
+    auto leg_side_bit = [&](const Vec3& p) -> int32_t {
+        if (p.y >= leg_split_y) return 0;
+        float lat = z_is_lat ? p.z : p.x;
+        return (lat >= lat_mid) ? 1 : -1;
+    };
 
     struct PosKey {
-        int32_t x, y, z;
-        bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; }
+        int32_t x, y, z, s;
+        bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z && s == o.s; }
     };
     struct PosKeyHash {
         size_t operator()(const PosKey& k) const {
             uint64_t h = uint64_t(uint32_t(k.x)) * 73856093ull ^
                          uint64_t(uint32_t(k.y)) * 19349663ull ^
-                         uint64_t(uint32_t(k.z)) * 83492791ull;
+                         uint64_t(uint32_t(k.z)) * 83492791ull ^
+                         uint64_t(uint32_t(k.s)) * 2654435761ull;
             return size_t(h ^ (h >> 32));
         }
     };
     struct Key {
-        int32_t x, y, z, m, uq, vq;
+        int32_t x, y, z, s, m, uq, vq;
         bool operator==(const Key& o) const {
-            return x == o.x && y == o.y && z == o.z && m == o.m && uq == o.uq && vq == o.vq;
+            return x == o.x && y == o.y && z == o.z && s == o.s && m == o.m && uq == o.uq && vq == o.vq;
         }
     };
     struct KeyHash {
@@ -654,6 +664,7 @@ void DecimateIfTooHeavy(ImpModel& model) {
             uint64_t h = uint64_t(uint32_t(k.x)) * 73856093ull ^
                          uint64_t(uint32_t(k.y)) * 19349663ull ^
                          uint64_t(uint32_t(k.z)) * 83492791ull ^
+                         uint64_t(uint32_t(k.s)) * 97531ull ^
                          uint64_t(uint32_t(k.m)) * 2654435761ull ^
                          uint64_t(uint32_t(k.uq)) * 40503ull ^
                          uint64_t(uint32_t(k.vq)) * 12289ull;
@@ -663,7 +674,8 @@ void DecimateIfTooHeavy(ImpModel& model) {
 
     // Single-pass UV-seam-aware clustering directly from the original untouched high-res mesh:
     // - Separate UV atlas islands NEVER merge UVs (zero zebra seam streaks)
-    // - Shared welded 3D position AND shared smooth normal per (x,y,z) cell (watertight + silky smooth shading!)
+    // - Lower-body left/right leg side bit prevents close inner thighs from accidentally welding together
+    // - Shared welded 3D position AND shared smooth normal per (x,y,z,s) cell (watertight + silky smooth shading!)
     auto run_cluster = [&](float grid_n, std::vector<ImpVertex>& out_v, std::vector<ImpTri>& out_t) {
         float inv_cell = grid_n / span;
         struct PosAccum { Vec3 pos_sum{}; Vec3 nrm_sum{}; uint32_t cnt = 0; };
@@ -674,6 +686,7 @@ void DecimateIfTooHeavy(ImpModel& model) {
                 int32_t(std::floor((v.pos.x - lo.x) * inv_cell)),
                 int32_t(std::floor((v.pos.y - lo.y) * inv_cell)),
                 int32_t(std::floor((v.pos.z - lo.z) * inv_cell)),
+                leg_side_bit(v.pos),
             };
             auto& acc = pos_cells[pk];
             acc.pos_sum = acc.pos_sum + v.pos;
@@ -694,10 +707,11 @@ void DecimateIfTooHeavy(ImpModel& model) {
             int32_t cx = int32_t(std::floor((v.pos.x - lo.x) * inv_cell));
             int32_t cy = int32_t(std::floor((v.pos.y - lo.y) * inv_cell));
             int32_t cz = int32_t(std::floor((v.pos.z - lo.z) * inv_cell));
+            int32_t cs = leg_side_bit(v.pos);
             // Quantize UV at 8x8 atlas buckets so interior triangles merge cleanly at high 3D resolution
             // while distinct UV islands stay 100% separated (zero seam stretching!)
             Key k{
-                cx, cy, cz, mat_i,
+                cx, cy, cz, cs, mat_i,
                 int32_t(std::floor(v.uv.x * 8.0f)),
                 int32_t(std::floor(v.uv.y * 8.0f)),
             };
@@ -705,7 +719,7 @@ void DecimateIfTooHeavy(ImpModel& model) {
             if (inserted) {
                 out_v.push_back(v);
                 counts.push_back(1);
-                vert_pkeys.push_back({cx, cy, cz});
+                vert_pkeys.push_back({cx, cy, cz, cs});
             } else {
                 uint32_t ni = it->second;
                 out_v[ni].uv.x += v.uv.x;
@@ -1182,27 +1196,66 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
         rotate_y(270);  // -90 deg aligns Z-arms -> X-arms and +X front -> +Z front
     }
 
-    // 1b. Auto-detect front vs back from feet (toes always extend forward of ankles along +Z!)
+    // 1b. Auto-detect floor-length dress/gown AND front vs back (+Z forward!)
+    bool is_dress = false;
     {
-        float y0 = 1e9f, y1 = -1e9f;
-        for (const auto& v : model.verts) { y0 = std::min(y0, v.pos.y); y1 = std::max(y1, v.pos.y); }
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+        for (const auto& v : model.verts) {
+            x0 = std::min(x0, v.pos.x); x1 = std::max(x1, v.pos.x);
+            y0 = std::min(y0, v.pos.y); y1 = std::max(y1, v.pos.y);
+        }
         float h = std::max(y1 - y0, 1e-4f);
-        double foot_z = 0.0, ankle_z = 0.0;
-        size_t foot_n = 0, ankle_n = 0;
+        float cx_r = 0.5f * (x0 + x1);
+        float bot_x0 = 1e9f, bot_x1 = -1e9f, bot_z0 = 1e9f, bot_z1 = -1e9f;
+        float ank_z0 = 1e9f, ank_z1 = -1e9f;
+        float wst_x0 = 1e9f, wst_x1 = -1e9f;
+        double foot_z = 0.0, ankle_z = 0.0, chest_z = 0.0, arm_z = 0.0;
+        size_t foot_n = 0, ankle_n = 0, chest_n = 0, arm_n = 0;
         for (const auto& v : model.verts) {
             float ry = (v.pos.y - y0) / h;
-            if (ry < 0.08f) { foot_z += v.pos.z; foot_n++; }
-            else if (ry >= 0.12f && ry <= 0.28f) { ankle_z += v.pos.z; ankle_n++; }
+            if (ry < 0.08f) {
+                foot_z += v.pos.z; foot_n++;
+                bot_x0 = std::min(bot_x0, v.pos.x); bot_x1 = std::max(bot_x1, v.pos.x);
+                bot_z0 = std::min(bot_z0, v.pos.z); bot_z1 = std::max(bot_z1, v.pos.z);
+            }
+            if (ry >= 0.08f && ry <= 0.16f) {
+                ank_z0 = std::min(ank_z0, v.pos.z); ank_z1 = std::max(ank_z1, v.pos.z);
+            }
+            if (ry >= 0.12f && ry <= 0.28f) { ankle_z += v.pos.z; ankle_n++; }
+            if (ry >= 0.40f && ry <= 0.50f) {
+                wst_x0 = std::min(wst_x0, v.pos.x); wst_x1 = std::max(wst_x1, v.pos.x);
+            }
+            if (ry >= 0.55f && ry <= 0.82f && std::fabs(v.pos.x - cx_r) < 0.16f * h) {
+                chest_z += v.pos.z; chest_n++;
+            }
+            if (ry >= 0.50f && ry <= 0.88f && std::fabs(v.pos.x - cx_r) > 0.18f * h) {
+                arm_z += v.pos.z; arm_n++;
+            }
         }
-        if (foot_n > 0 && ankle_n > 0) {
-            float dz = float(foot_z / double(foot_n) - ankle_z / double(ankle_n));
-            if (dz < -0.008f * h) rotate_y(180);  // Flip backwards character to face +Z
+        float bot_span_x = (bot_x1 > bot_x0) ? (bot_x1 - bot_x0) : 0.0f;
+        float bot_span_z = (bot_z1 > bot_z0) ? (bot_z1 - bot_z0) : 0.0f;
+        float ank_span_z = (ank_z1 > ank_z0) ? (ank_z1 - ank_z0) : 0.0f;
+        float wst_span_x = (wst_x1 > wst_x0) ? (wst_x1 - wst_x0) : 0.0f;
+        // Wide floor-length dress/gown flares at bottom & ankles -> foot-vs-ankle Z would falsely flip 180!
+        is_dress = (bot_span_z > 0.20f * h) || (bot_span_x > 0.30f * h) ||
+                   (ank_span_z > 0.16f * h) || (wst_span_x > 1e-4f && bot_span_x > 1.35f * wst_span_x);
+        if (!is_dress) {
+            if (foot_n > 0 && ankle_n > 0) {
+                float dz = float(foot_z / double(foot_n) - ankle_z / double(ankle_n));
+                if (dz < -0.008f * h) rotate_y(180);  // Flip backwards character to face +Z
+            }
+        } else {
+            // For dresses/gowns, chest protrudes forward (+Z) relative to arm/shoulder centerline
+            if (chest_n > 0 && arm_n > 0) {
+                float dz = float(chest_z / double(chest_n) - arm_z / double(arm_n));
+                if (dz < -0.015f * h) rotate_y(180);
+            }
         }
     }
     // 1c. Apply user manual Y rotation override on top
     rotate_y(opts.rot_y_deg);
 
-    // 2. Compute imported bbox and align feet/center/height to original Human fighter
+    // 2. Compute imported bbox and align feet/spine-center/height to original Human fighter
     Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
     for (const auto& v : model.verts) {
         lo.x = std::min(lo.x, v.pos.x); lo.y = std::min(lo.y, v.pos.y); lo.z = std::min(lo.z, v.pos.z);
@@ -1214,9 +1267,25 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
     float scale = (orig_h / imp_h) * user_s;
 
     float imp_cx = 0.5f * (lo.x + hi.x);
-    float imp_cz = 0.5f * (lo.z + hi.z);
     float orig_cx = 0.5f * (orig.bbox_min.x + orig.bbox_max.x);
-    float orig_cz = 0.5f * (orig.bbox_min.z + orig.bbox_max.z);
+    // Align Z on the TORSO core (immune to wide ballgowns, long hair, capes, or hats pulling bbox Z!)
+    double imp_tz_sum = 0.0; size_t imp_tz_n = 0;
+    for (const auto& v : model.verts) {
+        float ry = (v.pos.y - lo.y) / imp_h;
+        if (ry >= 0.40f && ry <= 0.78f && std::fabs(v.pos.x - imp_cx) < 0.16f * imp_h) {
+            imp_tz_sum += v.pos.z; imp_tz_n++;
+        }
+    }
+    float imp_cz = imp_tz_n > 0 ? float(imp_tz_sum / double(imp_tz_n)) : 0.5f * (lo.z + hi.z);
+
+    double orig_tz_sum = 0.0; size_t orig_tz_n = 0;
+    for (const auto& rp : orig.ref_points) {
+        float ry = (rp.pos.y - orig.bbox_min.y) / orig_h;
+        if (ry >= 0.40f && ry <= 0.78f && std::fabs(rp.pos.x - orig_cx) < 0.16f * orig_h) {
+            orig_tz_sum += rp.pos.z; orig_tz_n++;
+        }
+    }
+    float orig_cz = orig_tz_n > 0 ? float(orig_tz_sum / double(orig_tz_n)) : 0.5f * (orig.bbox_min.z + orig.bbox_max.z);
 
     for (auto& v : model.verts) {
         v.pos.x = (v.pos.x - imp_cx) * scale + orig_cx;
@@ -1232,70 +1301,247 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
     };
     std::unordered_map<int64_t, std::vector<uint32_t>> grid;
     grid.reserve(orig.ref_points.size() / 4);
+    std::unordered_set<uint32_t> ref_bone_set;
     for (uint32_t i = 0; i < orig.ref_points.size(); ++i) {
         const Vec3& p = orig.ref_points[i].pos;
+        ref_bone_set.insert(orig.ref_points[i].jobj_ptr);
         int32_t gx = int32_t(std::floor(p.x * inv_cell));
         int32_t gy = int32_t(std::floor(p.y * inv_cell));
         int32_t gz = int32_t(std::floor(p.z * inv_cell));
         grid[cell_key(gx, gy, gz)].push_back(i);
     }
 
+    auto bone_pos = [&](uint32_t jb, Vec3& out_p) -> bool {
+        auto it = orig.world_mtx.find(jb);
+        if (it == orig.world_mtx.end()) return false;
+        out_p = {it->second.m[0][3], it->second.m[1][3], it->second.m[2][3]};
+        return true;
+    };
     auto bone_dist = [&](uint32_t a, uint32_t b_j) -> float {
-        auto ia = orig.world_mtx.find(a);
-        auto ib = orig.world_mtx.find(b_j);
-        if (ia == orig.world_mtx.end() || ib == orig.world_mtx.end()) return 1e9f;
-        float dx = ia->second.m[0][3] - ib->second.m[0][3];
-        float dy = ia->second.m[1][3] - ib->second.m[1][3];
-        float dz = ia->second.m[2][3] - ib->second.m[2][3];
+        Vec3 pa, pb;
+        if (!bone_pos(a, pa) || !bone_pos(b_j, pb)) return 1e9f;
+        float dx = pa.x - pb.x, dy = pa.y - pb.y, dz = pa.z - pb.z;
         return std::sqrt(dx * dx + dy * dy + dz * dz);
     };
 
-    // Proportional arm-span mapping for K-NN queries ONLY (keeps visual proportions 100% intact,
-    // while mapping a petite character's shoulder/elbow/wrist cleanly onto a wider fighter's arms like Yugo/Stun!)
-    float imp_arm_half = std::max(0.5f * (hi.x - lo.x) * scale, 1.0f);
-    float orig_arm_half = std::max(0.5f * (orig.bbox_max.x - orig.bbox_min.x), 1.0f);
+    // Classify target fighter skeleton landmarks (arms, legs, pelvis, thighs)
+    auto is_left_leg_bone = [&](uint32_t jb) -> bool {
+        Vec3 bp;
+        return bone_pos(jb, bp) && (bp.x - orig_cx) < -0.025f * orig_h && bp.y < orig.bbox_min.y + 0.59f * orig_h;
+    };
+    auto is_right_leg_bone = [&](uint32_t jb) -> bool {
+        Vec3 bp;
+        return bone_pos(jb, bp) && (bp.x - orig_cx) > 0.025f * orig_h && bp.y < orig.bbox_min.y + 0.59f * orig_h;
+    };
+    auto is_arm_bone_side = [&](uint32_t jb, float side_sign) -> bool {
+        Vec3 bp;
+        return bone_pos(jb, bp) && ((bp.x - orig_cx) * side_sign) > 0.075f * orig_h &&
+               bp.y > orig.bbox_min.y + 0.62f * orig_h;
+    };
+
+    // Find target fighter's Pelvis root bone & Left/Right Upper Thigh bones (for dress & cross-leg seam guard)
+    uint32_t pelvis_bone = 0, left_thigh_bone = 0, right_thigh_bone = 0;
+    float best_pelvis_score = 1e9f, best_lt_y = -1e9f, best_rt_y = -1e9f;
+    for (uint32_t jb : ref_bone_set) {
+        Vec3 bp;
+        if (!bone_pos(jb, bp)) continue;
+        float ry = (bp.y - orig.bbox_min.y) / orig_h;
+        if (std::fabs(bp.x - orig_cx) < 0.035f * orig_h && ry >= 0.45f && ry <= 0.65f) {
+            float sc = std::fabs(ry - 0.54f) + (orig.valid_inv_mtx.count(jb) ? 0.0f : 0.5f);
+            if (sc < best_pelvis_score) { best_pelvis_score = sc; pelvis_bone = jb; }
+        }
+        if (is_left_leg_bone(jb) && ry >= 0.40f && ry <= 0.55f) {
+            float sc = bp.y + (orig.valid_inv_mtx.count(jb) ? 10.0f : 0.0f);
+            if (sc > best_lt_y) { best_lt_y = sc; left_thigh_bone = jb; }
+        }
+        if (is_right_leg_bone(jb) && ry >= 0.40f && ry <= 0.55f) {
+            float sc = bp.y + (orig.valid_inv_mtx.count(jb) ? 10.0f : 0.0f);
+            if (sc > best_rt_y) { best_rt_y = sc; right_thigh_bone = jb; }
+        }
+    }
+
+    // Measure original fighter's arm skeleton geometry (arm height, Z, and half-span)
+    double orig_ay_sum = 0.0, orig_az_sum = 0.0;
+    size_t orig_a_n = 0;
+    float orig_arm_half = 0.0f;
+    for (const auto& rp : orig.ref_points) {
+        float ax = std::fabs(rp.pos.x - orig_cx);
+        if (ax > 0.18f * orig_h && rp.pos.y > orig.bbox_min.y + 0.60f * orig_h) {
+            orig_ay_sum += rp.pos.y;
+            orig_az_sum += rp.pos.z;
+            orig_a_n++;
+            orig_arm_half = std::max(orig_arm_half, ax);
+        }
+    }
+    float orig_arm_y = orig_a_n > 0 ? float(orig_ay_sum / double(orig_a_n)) : (orig.bbox_min.y + 0.81f * orig_h);
+    float orig_arm_z = orig_a_n > 0 ? float(orig_az_sum / double(orig_a_n)) : orig_cz;
+    if (orig_arm_half < 0.25f * orig_h) orig_arm_half = std::max(0.5f * (orig.bbox_max.x - orig.bbox_min.x), 0.35f * orig_h);
+
+    // Marching Per-Side Arm Tracker on imported model:
+    // Tracks BOTH horizontal T-pose AND downward-angled A-pose arms (up to ~65 deg slope),
+    // while COMPLETELY ignoring wide ballgowns below and wide sun hats above!
     float shoulder_x = 0.13f * orig_h;
-    float arm_ratio = std::clamp((orig_arm_half - shoulder_x) / std::max(imp_arm_half - shoulder_x, 0.5f), 0.75f, 1.65f);
+    double sh_y_sum = 0.0; size_t sh_y_n = 0;
+    for (const auto& v : model.verts) {
+        float ax = std::fabs(v.pos.x - orig_cx);
+        float ry = (v.pos.y - orig.bbox_min.y) / orig_h;
+        if (ax >= 0.14f * orig_h && ax <= 0.24f * orig_h && ry >= 0.65f && ry <= 0.88f) {
+            sh_y_sum += v.pos.y; sh_y_n++;
+        }
+    }
+    float imp_shoulder_y = sh_y_n > 0 ? float(sh_y_sum / double(sh_y_n)) : orig_arm_y;
+
+    constexpr int kArmBins = 16;
+    float arm_bin_w = 0.032f * orig_h;  // covers |x| from 0.13h up to 0.64h
+    bool arm_bin_ok[2][kArmBins]{};
+    float arm_bin_y[2][kArmBins]{};
+    float arm_bin_z[2][kArmBins]{};
+    float imp_arm_half[2] = {shoulder_x + 0.15f * orig_h, shoulder_x + 0.15f * orig_h};
+    float arm_ratio[2] = {1.0f, 1.0f};
+
+    for (int s = 0; s < 2; ++s) {
+        float sign = (s == 0) ? -1.0f : 1.0f;
+        float cur_y = imp_shoulder_y;
+        int empty_streak = 0;
+        float max_ax = shoulder_x + 0.05f * orig_h;
+        for (int bi = 0; bi < kArmBins; ++bi) {
+            float x_lo = shoulder_x + float(bi) * arm_bin_w;
+            float x_hi = x_lo + arm_bin_w;
+            double ys = 0.0, zs = 0.0;
+            size_t cnt = 0;
+            float b_max_ax = 0.0f;
+            for (const auto& v : model.verts) {
+                float dx = (v.pos.x - orig_cx) * sign;
+                if (dx < x_lo || dx >= x_hi) continue;
+                if (v.pos.y < orig.bbox_min.y + 0.40f * orig_h || v.pos.y > orig.bbox_min.y + 0.90f * orig_h) continue;
+                if (std::fabs(v.pos.y - cur_y) > 0.14f * orig_h) continue;
+                ys += v.pos.y; zs += v.pos.z; cnt++;
+                b_max_ax = std::max(b_max_ax, dx);
+            }
+            if (cnt >= 3) {
+                arm_bin_ok[s][bi] = true;
+                arm_bin_y[s][bi] = float(ys / double(cnt));
+                arm_bin_z[s][bi] = float(zs / double(cnt));
+                cur_y = arm_bin_y[s][bi];
+                max_ax = std::max(max_ax, b_max_ax);
+                empty_streak = 0;
+            } else {
+                empty_streak++;
+                if (bi >= 2 && empty_streak >= 2) break;
+            }
+        }
+        imp_arm_half[s] = max_ax;
+        arm_ratio[s] = std::clamp((orig_arm_half - shoulder_x) / std::max(imp_arm_half[s] - shoulder_x, 0.5f), 0.70f, 2.45f);
+    }
 
     constexpr size_t kKnn = 12;
     struct Cand { float d2; uint32_t bone; };
     std::vector<Cand> cands;
     cands.reserve(128);
 
-    for (auto& v : model.verts) {
-        Vec3 qp = v.pos;
-        float dx_c = qp.x - orig_cx;
-        if (qp.y > orig.bbox_min.y + 0.65f * orig_h && std::fabs(dx_c) > shoulder_x) {
-            float sign = dx_c >= 0.0f ? 1.0f : -1.0f;
-            qp.x = orig_cx + sign * (shoulder_x + (std::fabs(dx_c) - shoulder_x) * arm_ratio);
+    auto assign_pair = [&](ImpVertex& v, uint32_t ba, uint32_t bb) {
+        if (ba && bb && ba != bb && orig.valid_inv_mtx.count(ba) && orig.valid_inv_mtx.count(bb)) {
+            if (ba < bb) { v.bone_a = ba; v.bone_b = bb; }
+            else         { v.bone_a = bb; v.bone_b = ba; }
+            v.weight_q = 2;
+        } else {
+            v.bone_a = ba ? ba : (bb ? bb : orig.root_jobj);
+            v.bone_b = 0;
+            v.weight_q = 4;
         }
+    };
+
+    for (auto& v : model.verts) {
+        float dx_c = v.pos.x - orig_cx;
+        float abs_dx = std::fabs(dx_c);
+
+        // Floor-length dress/ballgown lower skirt: bind smoothly to Pelvis + Thighs (never shins/feet!)
+        // so high kicks & wide stances sway the skirt naturally with ZERO tearing!
+        if (is_dress && pelvis_bone && v.pos.y < orig.bbox_min.y + 0.48f * orig_h) {
+            if (abs_dx < 0.065f * orig_h) {
+                v.bone_a = pelvis_bone; v.bone_b = 0; v.weight_q = 4;
+            } else if (dx_c < 0.0f) {
+                assign_pair(v, pelvis_bone, left_thigh_bone);
+            } else {
+                assign_pair(v, pelvis_bone, right_thigh_bone);
+            }
+            continue;
+        }
+
+        Vec3 qp = v.pos;
+        float arm_lock_sign = 0.0f;
+        if (abs_dx > shoulder_x && v.pos.y > orig.bbox_min.y + 0.40f * orig_h &&
+            v.pos.y < orig.bbox_min.y + 0.90f * orig_h) {
+            int s = (dx_c < 0.0f) ? 0 : 1;
+            float sign = (s == 0) ? -1.0f : 1.0f;
+            int bi = std::clamp(int((abs_dx - shoulder_x) / arm_bin_w), 0, kArmBins - 1);
+            // Find nearest valid arm bin if current edge bin is sparse
+            int use_bi = -1;
+            if (arm_bin_ok[s][bi]) use_bi = bi;
+            else if (bi > 0 && arm_bin_ok[s][bi - 1]) use_bi = bi - 1;
+            else if (bi + 1 < kArmBins && arm_bin_ok[s][bi + 1]) use_bi = bi + 1;
+            if (use_bi >= 0 && std::fabs(v.pos.y - arm_bin_y[s][use_bi]) < 0.11f * orig_h) {
+                float t = std::clamp((abs_dx - shoulder_x) / std::max(imp_arm_half[s] - shoulder_x, 0.5f), 0.0f, 1.05f);
+                float blend = std::clamp(t * 2.5f, 0.0f, 1.0f);
+                qp.x = orig_cx + sign * (shoulder_x + (abs_dx - shoulder_x) * arm_ratio[s]);
+                qp.y = v.pos.y + (orig_arm_y - arm_bin_y[s][use_bi]) * blend;
+                qp.z = v.pos.z + (orig_arm_z - arm_bin_z[s][use_bi]) * blend * 0.85f;
+                if (t > 0.16f) arm_lock_sign = sign;
+            }
+        }
+
+        bool reject_lleg = false, reject_rleg = false;
+        if (!is_dress && v.pos.y < orig.bbox_min.y + 0.50f * orig_h) {
+            if (dx_c < -0.004f * orig_h) reject_rleg = true;
+            else if (dx_c > 0.004f * orig_h) reject_lleg = true;
+        }
+        // Long hair / jacket tails hanging behind the back: never glue to left/right thigh bones!
+        if (v.pos.z < orig_cz - 0.055f * orig_h && v.pos.y > orig.bbox_min.y + 0.40f * orig_h &&
+            abs_dx < 0.16f * orig_h) {
+            reject_lleg = true;
+            reject_rleg = true;
+        }
+
+        auto accept_bone = [&](uint32_t jb, bool strict) -> bool {
+            if (strict && arm_lock_sign != 0.0f && !is_arm_bone_side(jb, arm_lock_sign)) return false;
+            if (strict && reject_lleg && is_left_leg_bone(jb)) return false;
+            if (strict && reject_rleg && is_right_leg_bone(jb)) return false;
+            return true;
+        };
+
         int32_t gx = int32_t(std::floor(qp.x * inv_cell));
         int32_t gy = int32_t(std::floor(qp.y * inv_cell));
         int32_t gz = int32_t(std::floor(qp.z * inv_cell));
         cands.clear();
 
-        for (int rad_c = 1; rad_c <= 4 && cands.size() < kKnn * 2; ++rad_c) {
-            cands.clear();
-            for (int dz = -rad_c; dz <= rad_c; ++dz)
-                for (int dy = -rad_c; dy <= rad_c; ++dy)
-                    for (int dx = -rad_c; dx <= rad_c; ++dx) {
-                        auto it = grid.find(cell_key(gx + dx, gy + dy, gz + dz));
-                        if (it == grid.end()) continue;
-                        for (uint32_t ri : it->second) {
-                            const auto& rp = orig.ref_points[ri];
-                            float ex = qp.x - rp.pos.x;
-                            float ey = qp.y - rp.pos.y;
-                            float ez = qp.z - rp.pos.z;
-                            cands.push_back({ex * ex + ey * ey + ez * ez, rp.jobj_ptr});
+        for (int pass = 0; pass < 2 && cands.empty(); ++pass) {
+            bool strict = (pass == 0);
+            for (int rad_c = 1; rad_c <= 4 && cands.size() < kKnn * 2; ++rad_c) {
+                cands.clear();
+                for (int dz = -rad_c; dz <= rad_c; ++dz)
+                    for (int dy = -rad_c; dy <= rad_c; ++dy)
+                        for (int dx = -rad_c; dx <= rad_c; ++dx) {
+                            auto it = grid.find(cell_key(gx + dx, gy + dy, gz + dz));
+                            if (it == grid.end()) continue;
+                            for (uint32_t ri : it->second) {
+                                const auto& rp = orig.ref_points[ri];
+                                if (!accept_bone(rp.jobj_ptr, strict)) continue;
+                                float ex = qp.x - rp.pos.x;
+                                float ey = qp.y - rp.pos.y;
+                                float ez = qp.z - rp.pos.z;
+                                cands.push_back({ex * ex + ey * ey + ez * ez, rp.jobj_ptr});
+                            }
                         }
-                    }
-        }
-        if (cands.empty()) {
-            for (const auto& rp : orig.ref_points) {
-                float ex = qp.x - rp.pos.x, ey = qp.y - rp.pos.y, ez = qp.z - rp.pos.z;
-                cands.push_back({ex * ex + ey * ey + ez * ez, rp.jobj_ptr});
+            }
+            if (cands.empty()) {
+                for (const auto& rp : orig.ref_points) {
+                    if (!accept_bone(rp.jobj_ptr, strict)) continue;
+                    float ex = qp.x - rp.pos.x, ey = qp.y - rp.pos.y, ez = qp.z - rp.pos.z;
+                    cands.push_back({ex * ex + ey * ey + ez * ez, rp.jobj_ptr});
+                }
             }
         }
+
         size_t take = std::min(kKnn, cands.size());
         std::nth_element(cands.begin(), cands.begin() + take, cands.end(),
                          [](const Cand& a, const Cand& b_c) { return a.d2 < b_c.d2; });
@@ -1320,12 +1566,17 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
         v.weight_q = 4;
 
         // Smooth 2-bone joint blending when 2 nearby bones with verified inv_mtx share significant weight
+        // (NEVER blend Left-Leg with Right-Leg or Left-Arm with Right-Arm!)
         if (nvotes >= 2) {
             uint32_t ba = votes[0].first;
             uint32_t bb = votes[1].first;
+            bool cross_leg = (is_left_leg_bone(ba) && is_right_leg_bone(bb)) ||
+                             (is_right_leg_bone(ba) && is_left_leg_bone(bb));
+            bool cross_arm = (is_arm_bone_side(ba, -1.0f) && is_arm_bone_side(bb, 1.0f)) ||
+                             (is_arm_bone_side(ba, 1.0f) && is_arm_bone_side(bb, -1.0f));
             float wsum = votes[0].second + votes[1].second;
             float ratio_b = wsum > 1e-6f ? (votes[1].second / wsum) : 0.0f;
-            if (ratio_b >= 0.28f &&
+            if (!cross_leg && !cross_arm && ratio_b >= 0.28f &&
                 orig.valid_inv_mtx.count(ba) && orig.valid_inv_mtx.count(bb) &&
                 bone_dist(ba, bb) < 5.0f) {
                 // Canonicalize 50/50 smooth joint pair order so PObj bucket packing stays ultra-tight (~20 PObjs)
@@ -1363,6 +1614,40 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
             model.verts[i].bone_a = maj_b;
             model.verts[i].bone_b = 0;
             model.verts[i].weight_q = 4;
+        }
+    }
+
+    // 5. Cross-leg seam guard: ZERO triangles may span directly between Left-Leg and Right-Leg bones!
+    // Reassigns crotch / skirt-center / back-hair bridge vertices to Pelvis so legs split cleanly.
+    if (pelvis_bone) {
+        auto vert_has_lleg = [&](const ImpVertex& v) {
+            return is_left_leg_bone(v.bone_a) || (v.weight_q < 4 && is_left_leg_bone(v.bone_b));
+        };
+        auto vert_has_rleg = [&](const ImpVertex& v) {
+            return is_right_leg_bone(v.bone_a) || (v.weight_q < 4 && is_right_leg_bone(v.bone_b));
+        };
+        std::vector<uint8_t> to_pelvis(model.verts.size(), 0);
+        for (const auto& t : model.tris) {
+            uint32_t idx[3] = {t.i0, t.i1, t.i2};
+            bool has_l = false, has_r = false;
+            for (uint32_t vi : idx) {
+                has_l |= vert_has_lleg(model.verts[vi]);
+                has_r |= vert_has_rleg(model.verts[vi]);
+            }
+            if (has_l && has_r) {
+                for (uint32_t vi : idx) {
+                    if (vert_has_lleg(model.verts[vi]) || vert_has_rleg(model.verts[vi])) {
+                        to_pelvis[vi] = 1;
+                    }
+                }
+            }
+        }
+        for (size_t i = 0; i < model.verts.size(); ++i) {
+            if (to_pelvis[i]) {
+                model.verts[i].bone_a = pelvis_bone;
+                model.verts[i].bone_b = 0;
+                model.verts[i].weight_q = 4;
+            }
         }
     }
 
