@@ -281,7 +281,7 @@ Target Resolve(const std::string& xbox_path, uint32_t root_handle) {
             if (fs::is_directory(mods_root, ec)) {
                 fs::path mod_file = MatchCase(mods_root, parts);
                 if (fs::is_regular_file(mod_file, ec)) {
-                    LOG_FIRST(200, "modloader: override %s -> %s", xbox_path.c_str(), mod_file.string().c_str());
+                    LOGR("modloader: override %s -> %s", xbox_path.c_str(), mod_file.string().c_str());
                     return {mod_file.string()};
                 }
             }

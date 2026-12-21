@@ -1364,6 +1364,103 @@ bool ReadHostFile(const std::string& path, std::vector<uint8_t>& out, std::strin
     return true;
 }
 
+std::string LowerAscii(std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// Rebuilds an Eighting .fpk archive replacing the entry whose name matches target_entry_name
+// (e.g. "hr/yug/0000.dat") with new_payload stored uncompressed (comp_size == uncomp_size),
+// while keeping every other entry (Beast .dat, .jcv, etc.) byte-for-byte intact.
+bool RebuildFpkWithReplacedEntry(const std::vector<uint8_t>& orig_fpk,
+                                 const std::string& target_entry_name,
+                                 const std::vector<uint8_t>& new_payload,
+                                 std::vector<uint8_t>& out_fpk,
+                                 std::string& err) {
+    if (orig_fpk.size() < 16) { err = "Original FPK too small"; return false; }
+    uint32_t u0 = ReadU32(orig_fpk, 0);
+    uint32_t nfiles = ReadU32(orig_fpk, 4);
+    uint32_t hdr_sz = ReadU32(orig_fpk, 8);
+    if (nfiles == 0 || nfiles > 1024 || hdr_sz < 16 || size_t(hdr_sz) + size_t(nfiles) * 32u > orig_fpk.size()) {
+        err = "Invalid FPK header";
+        return false;
+    }
+
+    struct FpkEntry {
+        uint8_t name_bytes[20];
+        std::string name;
+        uint32_t orig_off = 0;
+        uint32_t comp_sz = 0;
+        uint32_t uncomp_sz = 0;
+        bool replaced = false;
+    };
+    std::vector<FpkEntry> entries(nfiles);
+    std::string want = LowerAscii(target_entry_name);
+    bool found = false;
+
+    for (uint32_t i = 0; i < nfiles; ++i) {
+        size_t eo = size_t(hdr_sz) + size_t(i) * 32u;
+        auto& e = entries[i];
+        std::memcpy(e.name_bytes, orig_fpk.data() + eo, 20);
+        size_t nlen = 0;
+        while (nlen < 20 && e.name_bytes[nlen] != 0) ++nlen;
+        e.name.assign(reinterpret_cast<const char*>(e.name_bytes), nlen);
+        e.orig_off = ReadU32(orig_fpk, eo + 20);
+        e.comp_sz = ReadU32(orig_fpk, eo + 24);
+        e.uncomp_sz = ReadU32(orig_fpk, eo + 28);
+        if (LowerAscii(e.name) == want) {
+            e.replaced = true;
+            found = true;
+        }
+        if (!e.replaced && size_t(e.orig_off) + size_t(e.comp_sz) > orig_fpk.size()) {
+            err = "Original FPK entry out of bounds";
+            return false;
+        }
+    }
+    if (!found) {
+        err = "Entry not found inside FPK: " + target_entry_name;
+        return false;
+    }
+
+    auto align16 = [](size_t v) -> size_t { return (v + 15u) & ~size_t(15u); };
+    size_t table_end = align16(size_t(hdr_sz) + size_t(nfiles) * 32u);
+
+    // Compute new offsets (16-byte aligned, matching original Eighting FPK layout)
+    std::vector<uint32_t> new_offs(nfiles);
+    size_t cur = table_end;
+    for (uint32_t i = 0; i < nfiles; ++i) {
+        cur = align16(cur);
+        new_offs[i] = uint32_t(cur);
+        cur += entries[i].replaced ? new_payload.size() : size_t(entries[i].comp_sz);
+    }
+    size_t total_sz = align16(cur);
+
+    out_fpk.assign(total_sz, 0);
+    uint32_t total_u32 = uint32_t(total_sz);
+    std::memcpy(out_fpk.data() + 0, &u0, 4);
+    std::memcpy(out_fpk.data() + 4, &nfiles, 4);
+    std::memcpy(out_fpk.data() + 8, &hdr_sz, 4);
+    std::memcpy(out_fpk.data() + 12, &total_u32, 4);
+
+    for (uint32_t i = 0; i < nfiles; ++i) {
+        const auto& e = entries[i];
+        size_t eo = size_t(hdr_sz) + size_t(i) * 32u;
+        std::memcpy(out_fpk.data() + eo, e.name_bytes, 20);
+        uint32_t off = new_offs[i];
+        uint32_t csz = e.replaced ? uint32_t(new_payload.size()) : e.comp_sz;
+        uint32_t usz = e.replaced ? uint32_t(new_payload.size()) : e.uncomp_sz;
+        std::memcpy(out_fpk.data() + eo + 20, &off, 4);
+        std::memcpy(out_fpk.data() + eo + 24, &csz, 4);
+        std::memcpy(out_fpk.data() + eo + 28, &usz, 4);
+        if (e.replaced) {
+            std::memcpy(out_fpk.data() + off, new_payload.data(), new_payload.size());
+        } else {
+            std::memcpy(out_fpk.data() + off, orig_fpk.data() + e.orig_off, e.comp_sz);
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 ImportResult ImportHumanModel(const std::string& model_path, const ImportOptions& opts) {
@@ -1382,16 +1479,20 @@ ImportResult ImportHumanModel(const std::string& model_path, const ImportOptions
 
     DecimateIfTooHeavy(model);
 
-    std::vector<std::string> targets;
-    if (opts.costume_slot == 0) targets = {"0000.dat"};
-    else if (opts.costume_slot == 1) targets = {"0100.dat"};
-    else targets = {"0000.dat", "0100.dat"};
+    struct TargetSlot {
+        std::string dat_name;
+        std::string fpk_name;
+    };
+    std::vector<TargetSlot> targets;
+    if (opts.costume_slot == 0) targets = {{"0000.dat", opts.char_code + "0000.fpk"}};
+    else if (opts.costume_slot == 1) targets = {{"0100.dat", opts.char_code + "0100.fpk"}};
+    else targets = {{"0000.dat", opts.char_code + "0000.fpk"}, {"0100.dat", opts.char_code + "0100.fpk"}};
 
     uint32_t bones_used = 0;
-    for (const auto& fname : targets) {
-        std::string iso_rel = "chr\\" + opts.char_code + "\\" + fname;
+    for (const auto& tgt : targets) {
+        std::string iso_dat = "chr\\" + opts.char_code + "\\" + tgt.dat_name;
         std::vector<uint8_t> orig_raw;
-        if (!LoadOriginalFromIso(iso_rel, orig_raw, res.message)) return res;
+        if (!LoadOriginalFromIso(iso_dat, orig_raw, res.message)) return res;
 
         OrigDatInfo orig;
         if (!ParseOriginalDat(orig_raw, orig, res.message)) return res;
@@ -1402,22 +1503,43 @@ ImportResult ImportHumanModel(const std::string& model_path, const ImportOptions
         std::vector<uint8_t> mod_dat;
         if (!BuildModdedDat(orig_raw, orig, working, mod_dat, res.message)) return res;
 
-        fs::path out_dir = br::storage::Paths().mods_dir / "chr" / opts.char_code;
+        // 1. Repack fpack/chr/<char><slot>.fpk — this is the actual archive Bloody Roar loads at runtime!
+        std::string iso_fpk = "fpack\\chr\\" + tgt.fpk_name;
+        std::vector<uint8_t> orig_fpk;
+        if (!LoadOriginalFromIso(iso_fpk, orig_fpk, res.message)) return res;
+
+        std::string fpk_entry = "hr/" + opts.char_code + "/" + tgt.dat_name;
+        std::vector<uint8_t> mod_fpk;
+        if (!RebuildFpkWithReplacedEntry(orig_fpk, fpk_entry, mod_dat, mod_fpk, res.message)) return res;
+
         std::error_code ec;
-        fs::create_directories(out_dir, ec);
-        fs::path out_file = out_dir / fname;
-        std::ofstream out(out_file, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            res.message = "Failed writing mod file: " + out_file.string();
-            return res;
+        fs::path fpk_dir = br::storage::Paths().mods_dir / "fpack" / "chr";
+        fs::create_directories(fpk_dir, ec);
+        fs::path fpk_file = fpk_dir / tgt.fpk_name;
+        {
+            std::ofstream out(fpk_file, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                res.message = "Failed writing mod FPK: " + fpk_file.string();
+                return res;
+            }
+            out.write(reinterpret_cast<const char*>(mod_fpk.data()), std::streamsize(mod_fpk.size()));
+            if (!out) {
+                res.message = "Write error saving: " + fpk_file.string();
+                return res;
+            }
         }
-        out.write(reinterpret_cast<const char*>(mod_dat.data()), std::streamsize(mod_dat.size()));
-        if (!out) {
-            res.message = "Write error saving: " + out_file.string();
-            return res;
+
+        // 2. Also write loose chr/<char>/<slot>.dat as fallback
+        fs::path dat_dir = br::storage::Paths().mods_dir / "chr" / opts.char_code;
+        fs::create_directories(dat_dir, ec);
+        fs::path dat_file = dat_dir / tgt.dat_name;
+        {
+            std::ofstream out(dat_file, std::ios::binary | std::ios::trunc);
+            if (out) out.write(reinterpret_cast<const char*>(mod_dat.data()), std::streamsize(mod_dat.size()));
         }
-        LOGI("modloader: installed human 3D mod %s (%zu bytes, %zu tris, %u bones)",
-             out_file.string().c_str(), mod_dat.size(), working.tris.size(), bones_used);
+
+        LOGR("modloader: installed human 3D mod %s (%zu bytes, %zu tris, %u bones)",
+             fpk_file.string().c_str(), mod_fpk.size(), working.tris.size(), bones_used);
     }
 
     res.ok = true;
@@ -1433,26 +1555,35 @@ ImportResult ImportHumanModel(const std::string& model_path, const ImportOptions
 }
 
 bool ResetHumanModel(const std::string& char_code, int costume_slot) {
-    fs::path dir = br::storage::Paths().mods_dir / "chr" / char_code;
+    fs::path dat_dir = br::storage::Paths().mods_dir / "chr" / char_code;
+    fs::path fpk_dir = br::storage::Paths().mods_dir / "fpack" / "chr";
     std::error_code ec;
     bool removed = false;
-    if (costume_slot == 0 || costume_slot == 2) removed |= fs::remove(dir / "0000.dat", ec);
-    if (costume_slot == 1 || costume_slot == 2) removed |= fs::remove(dir / "0100.dat", ec);
+    if (costume_slot == 0 || costume_slot == 2) {
+        removed |= fs::remove(fpk_dir / (char_code + "0000.fpk"), ec);
+        removed |= fs::remove(dat_dir / "0000.dat", ec);
+    }
+    if (costume_slot == 1 || costume_slot == 2) {
+        removed |= fs::remove(fpk_dir / (char_code + "0100.fpk"), ec);
+        removed |= fs::remove(dat_dir / "0100.dat", ec);
+    }
     return removed;
 }
 
 bool ResetAllHumanModels() {
-    fs::path dir = br::storage::Paths().mods_dir / "chr";
     std::error_code ec;
-    return fs::remove_all(dir, ec) > 0;
+    bool a = fs::remove_all(br::storage::Paths().mods_dir / "fpack" / "chr", ec) > 0;
+    bool b = fs::remove_all(br::storage::Paths().mods_dir / "chr", ec) > 0;
+    return a || b;
 }
 
 bool HasHumanMod(const std::string& char_code, int costume_slot) {
-    fs::path dir = br::storage::Paths().mods_dir / "chr" / char_code;
+    fs::path fpk_dir = br::storage::Paths().mods_dir / "fpack" / "chr";
     std::error_code ec;
-    if (costume_slot == 0) return fs::is_regular_file(dir / "0000.dat", ec);
-    if (costume_slot == 1) return fs::is_regular_file(dir / "0100.dat", ec);
-    return fs::is_regular_file(dir / "0000.dat", ec) || fs::is_regular_file(dir / "0100.dat", ec);
+    if (costume_slot == 0) return fs::is_regular_file(fpk_dir / (char_code + "0000.fpk"), ec);
+    if (costume_slot == 1) return fs::is_regular_file(fpk_dir / (char_code + "0100.fpk"), ec);
+    return fs::is_regular_file(fpk_dir / (char_code + "0000.fpk"), ec) ||
+           fs::is_regular_file(fpk_dir / (char_code + "0100.fpk"), ec);
 }
 
 }  // namespace br::mods
