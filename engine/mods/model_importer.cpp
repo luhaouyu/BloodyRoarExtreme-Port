@@ -153,7 +153,9 @@ struct ImpVertex {
     Vec3 pos;
     Vec3 nrm;
     Vec2 uv;
-    uint32_t bone_jobj = 0;  // Assigned during auto-rig
+    uint32_t bone_a = 0;   // Primary bone JObj (assigned during auto-rig)
+    uint32_t bone_b = 0;   // Optional secondary bone JObj for smooth 2-bone joint blending
+    uint8_t weight_q = 4;  // 4 = 100% bone_a, 3 = 75/25, 2 = 50/50
 };
 
 struct ImpTri {
@@ -474,7 +476,7 @@ bool LoadGlb(const std::vector<uint8_t>& raw, ImpModel& out, std::string& err) {
                 Vec3 p{pos_f[i * 3], pos_f[i * 3 + 1], pos_f[i * 3 + 2]};
                 Vec3 n = has_nrm ? Vec3{nrm_f[i * 3], nrm_f[i * 3 + 1], nrm_f[i * 3 + 2]} : Vec3{0, 1, 0};
                 Vec2 uv = has_uv ? Vec2{uv_f[i * 2], uv_f[i * 2 + 1]} : Vec2{0.5f, 0.5f};
-                out.verts[base_v + i] = {XformPt(world_m, p), XformDir(world_m, n), uv, 0};
+                out.verts[base_v + i] = {XformPt(world_m, p), XformDir(world_m, n), uv, 0, 0, 4};
             }
             for (size_t k = 0; k + 2 < idx.size(); k += 3) {
                 uint32_t a = idx[k], b = idx[k + 1], c = idx[k + 2];
@@ -798,8 +800,10 @@ struct OrigDatInfo {
     uint32_t template_tobj = 0;
     uint32_t template_mobj_rm = 0x00000014u;
     std::vector<uint32_t> jobjs_with_dobj;
+    std::unordered_map<uint32_t, uint32_t> jobj_flags;
     std::unordered_map<uint32_t, Mat4> world_mtx;
     std::unordered_map<uint32_t, Mat4> inv_world_mtx;
+    std::unordered_set<uint32_t> valid_inv_mtx;  // JObjs whose stored inv_mtx matches inv_world_mtx (safe for 2-bone blend)
     std::vector<RefPoint> ref_points;
     Vec3 bbox_min{1e9f, 1e9f, 1e9f};
     Vec3 bbox_max{-1e9f, -1e9f, -1e9f};
@@ -835,21 +839,36 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
         return false;
     }
 
-    // 1. Walk JObj hierarchy & compute world + inverse-world matrices
+    // 1. Walk JObj hierarchy & compute world + inverse-world matrices + verify stored inv_mtx
     std::unordered_set<uint32_t> visited;
     std::vector<uint32_t> jobj_order;
     auto walk_j = [&](auto&& self, uint32_t ptr, const Mat4& parent_m) -> void {
         if (!ptr || visited.count(ptr) || kHsdBias + ptr + 0x40 > reloc_off) return;
         visited.insert(ptr);
+        uint32_t flags = ReadU32(d, kHsdBias + ptr + 0x04);
         uint32_t child = ReadU32(d, kHsdBias + ptr + 0x08);
         uint32_t nxt   = ReadU32(d, kHsdBias + ptr + 0x0C);
         uint32_t dobj  = ReadU32(d, kHsdBias + ptr + 0x10);
         Vec3 rot{ReadF32(d, kHsdBias + ptr + 0x14), ReadF32(d, kHsdBias + ptr + 0x18), ReadF32(d, kHsdBias + ptr + 0x1C)};
         Vec3 scl{ReadF32(d, kHsdBias + ptr + 0x20), ReadF32(d, kHsdBias + ptr + 0x24), ReadF32(d, kHsdBias + ptr + 0x28)};
         Vec3 pos{ReadF32(d, kHsdBias + ptr + 0x2C), ReadF32(d, kHsdBias + ptr + 0x30), ReadF32(d, kHsdBias + ptr + 0x34)};
+        uint32_t invp  = ReadU32(d, kHsdBias + ptr + 0x38);
         Mat4 wm = Mul(parent_m, MakeTrsEuler(pos, rot, scl));
+        info.jobj_flags[ptr] = flags;
         info.world_mtx[ptr] = wm;
         info.inv_world_mtx[ptr] = InvertAffine(wm);
+        if (invp && kHsdBias + invp + 48 <= reloc_off) {
+            Mat4 stored{};
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 4; ++c)
+                    stored.m[r][c] = ReadF32(d, kHsdBias + invp + size_t(r * 4 + c) * 4u);
+            Mat4 prod = Mul(wm, stored);
+            float max_err = 0.0f;
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 4; ++c)
+                    max_err = std::max(max_err, std::fabs(prod.m[r][c] - (r == c ? 1.0f : 0.0f)));
+            if (max_err < 0.08f) info.valid_inv_mtx.insert(ptr);
+        }
         if (dobj) info.jobjs_with_dobj.push_back(ptr);
         jobj_order.push_back(ptr);
         self(self, child, wm);
@@ -857,15 +876,30 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
     };
     walk_j(walk_j, info.root_jobj, Mat4{});
 
-    // 2. Collect template MObj/TObj/VDesc + build reference point cloud for weight transfer
+    auto dist2_to_bone = [&](Vec3 p, uint32_t jp) -> float {
+        auto it = info.world_mtx.find(jp);
+        if (it == info.world_mtx.end()) return 1e30f;
+        float dx = p.x - it->second.m[0][3];
+        float dy = p.y - it->second.m[1][3];
+        float dz = p.z - it->second.m[2][3];
+        return dx * dx + dy * dy + dz * dz;
+    };
+
+    // 2. Collect template MObj/TObj/VDesc + build clean world-space reference point cloud for weight transfer
     for (uint32_t jptr : info.jobjs_with_dobj) {
+        uint32_t jfl = info.jobj_flags[jptr];
         uint32_t cur_d = ReadU32(d, kHsdBias + jptr + 0x10);
         std::unordered_set<uint32_t> seen_d;
+        bool is_root_first_dobj = (jptr == info.root_jobj);
         while (cur_d && !seen_d.count(cur_d) && kHsdBias + cur_d + 16 <= reloc_off) {
             seen_d.insert(cur_d);
             uint32_t dnext = ReadU32(d, kHsdBias + cur_d + 4);
             uint32_t mobj  = ReadU32(d, kHsdBias + cur_d + 8);
             uint32_t pobj  = ReadU32(d, kHsdBias + cur_d + 12);
+
+            // Skip root_jobj's DObj[0] (untextured shadow volume) when building body reference points
+            bool skip_ref_pts = is_root_first_dobj;
+            is_root_first_dobj = false;
 
             uint32_t mrm = 0, tobj = 0, mat = 0, ped = 0;
             if (mobj && kHsdBias + mobj + 20 <= reloc_off) {
@@ -931,51 +965,69 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
                                 }
                             }
                         }
-                        size_t total_vb = 0;
-                        for (auto& s : strips) total_vb += size_t(s.vc) * s.st;
-                        size_t vb_cur = size_t(strips[0].vb) + 0x40u;
-                        if (vb_cur < 0x40u || vb_cur + total_vb > reloc_off) {
-                            vb_cur = (kHsdBias + disp >= total_vb) ? (kHsdBias + disp - total_vb) : 0;
-                        }
-                        if (vb_cur >= 0x40u && vb_cur + total_vb <= reloc_off) {
-                            for (auto& s : strips) {
-                                for (uint32_t vi = 0; vi < s.vc; ++vi) {
-                                    size_t vo = vb_cur + size_t(vi) * s.st;
-                                    Vec3 p{ReadF32(d, vo), ReadF32(d, vo + 4), ReadF32(d, vo + 8)};
-                                    float bf = ReadF32(d, vo + 12);
-                                    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
-                                    int bidx = (std::isfinite(bf) && bf >= 0.0f) ? int(std::lround(bf / 3.0f)) : -1;
-                                    uint32_t owner_jobj = info.root_jobj;
-                                    if (bidx >= 0 && size_t(bidx) < env_table.size() && !env_table[size_t(bidx)].empty()) {
-                                        const auto& pairs = env_table[size_t(bidx)];
-                                        if (pairs.size() == 1) {
-                                            owner_jobj = pairs[0].first;
-                                            auto it = info.world_mtx.find(owner_jobj);
-                                            if (it != info.world_mtx.end()) p = XformPt(it->second, p);
-                                        } else {
-                                            // Multi-bone envelope vertex is already in bind-pose world space; pick strongest bone
-                                            float best_w = -1.0f;
-                                            for (auto& pr : pairs) {
-                                                if (pr.second > best_w && info.world_mtx.count(pr.first)) {
-                                                    best_w = pr.second;
-                                                    owner_jobj = pr.first;
+                        if (!skip_ref_pts) {
+                            size_t total_vb = 0;
+                            for (auto& s : strips) total_vb += size_t(s.vc) * s.st;
+                            size_t vb_cur = size_t(strips[0].vb) + 0x40u;
+                            if (vb_cur < 0x40u || vb_cur + total_vb > reloc_off) {
+                                vb_cur = (kHsdBias + disp >= total_vb) ? (kHsdBias + disp - total_vb) : 0;
+                            }
+                            if (vb_cur >= 0x40u && vb_cur + total_vb <= reloc_off) {
+                                for (auto& s : strips) {
+                                    for (uint32_t vi = 0; vi < s.vc; ++vi) {
+                                        size_t vo = vb_cur + size_t(vi) * s.st;
+                                        Vec3 p{ReadF32(d, vo), ReadF32(d, vo + 4), ReadF32(d, vo + 8)};
+                                        float bf = ReadF32(d, vo + 12);
+                                        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+                                        int bidx = (std::isfinite(bf) && bf >= 0.0f) ? int(std::lround(bf / 3.0f)) : -1;
+                                        uint32_t owner_jobj = info.root_jobj;
+                                        if (bidx >= 0 && size_t(bidx) < env_table.size() && !env_table[size_t(bidx)].empty()) {
+                                            const auto& pairs = env_table[size_t(bidx)];
+                                            if (pairs.size() == 1) {
+                                                owner_jobj = pairs[0].first;
+                                                auto it = info.world_mtx.find(owner_jobj);
+                                                if (it != info.world_mtx.end()) {
+                                                    // Exact default.xbe 0x14870 / 0x1D4DF rule:
+                                                    // On JOBJ_SKELETON_ROOT (flags & 2), 1-bone verts are in bone-local space.
+                                                    // On non-root JObjs (e.g. Yugo/Stun/Bakuryu), 1-bone verts are ALREADY in bind-pose
+                                                    // world space (0x1D4E6 multiplies JObj->mtx * JObj->inv_mtx)!
+                                                    if (jfl & 2u) {
+                                                        p = XformPt(it->second, p);
+                                                    } else {
+                                                        Vec3 xp = XformPt(it->second, p);
+                                                        if (dist2_to_bone(xp, owner_jobj) < dist2_to_bone(p, owner_jobj)) {
+                                                            p = xp;
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                // Multi-bone envelope vertex is already in bind-pose world space; pick strongest bone
+                                                float best_w = -1.0f;
+                                                for (auto& pr : pairs) {
+                                                    if (pr.second > best_w && info.world_mtx.count(pr.first)) {
+                                                        best_w = pr.second;
+                                                        owner_jobj = pr.first;
+                                                    }
                                                 }
                                             }
+                                        } else {
+                                            owner_jobj = jptr;
+                                            auto it = info.world_mtx.find(owner_jobj);
+                                            if (it != info.world_mtx.end()) p = XformPt(it->second, p);
                                         }
-                                    } else {
-                                        owner_jobj = jptr;
-                                        auto it = info.world_mtx.find(owner_jobj);
-                                        if (it != info.world_mtx.end()) p = XformPt(it->second, p);
+                                        // Reject outlier/prop/corrupt vertices far (> 5.0 units) from their owning bone
+                                        if (owner_jobj == info.root_jobj) continue;
+                                        if (dist2_to_bone(p, owner_jobj) > 25.0f) continue;
+                                        info.ref_points.push_back({p, owner_jobj});
+                                        info.bbox_min.x = std::min(info.bbox_min.x, p.x);
+                                        info.bbox_min.y = std::min(info.bbox_min.y, p.y);
+                                        info.bbox_min.z = std::min(info.bbox_min.z, p.z);
+                                        info.bbox_max.x = std::max(info.bbox_max.x, p.x);
+                                        info.bbox_max.y = std::max(info.bbox_max.y, p.y);
+                                        info.bbox_max.z = std::max(info.bbox_max.z, p.z);
                                     }
-                                    info.ref_points.push_back({p, owner_jobj});
-                                    info.bbox_min.x = std::min(info.bbox_min.x, p.x);
-                                    info.bbox_min.y = std::min(info.bbox_min.y, p.y);
-                                    info.bbox_min.z = std::min(info.bbox_min.z, p.z);
-                                    info.bbox_max.x = std::max(info.bbox_max.x, p.x);
-                                    info.bbox_max.y = std::max(info.bbox_max.y, p.y);
-                                    info.bbox_max.z = std::max(info.bbox_max.z, p.z);
+                                    vb_cur += size_t(s.vc) * s.st;
                                 }
-                                vb_cur += size_t(s.vc) * s.st;
                             }
                         }
                     }
@@ -993,20 +1045,13 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
     return true;
 }
 
-// ------------------------------------------------------------ Auto-Align & Auto-Rig (Weight Transfer)
+// ------------------------------------------------------------ Auto-Align & Auto-Rig (K-NN + 2-Bone Smooth Skinning)
 
 void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptions& opts, uint32_t& out_bones_used) {
-    // 1. Auto-detect T-pose arm axis: Bloody Roar fighters have arms stretched along X (span_x > span_z).
-    // Many Sketchfab/Tripo3D .glb exports have arms stretched along Z; auto-rotate +90 deg so T-pose aligns!
-    Vec3 raw_lo{1e9f, 1e9f, 1e9f}, raw_hi{-1e9f, -1e9f, -1e9f};
-    for (const auto& v : model.verts) {
-        raw_lo.x = std::min(raw_lo.x, v.pos.x); raw_hi.x = std::max(raw_hi.x, v.pos.x);
-        raw_lo.z = std::min(raw_lo.z, v.pos.z); raw_hi.z = std::max(raw_hi.z, v.pos.z);
-    }
-    int auto_rot = ((raw_hi.z - raw_lo.z) > (raw_hi.x - raw_lo.x) * 1.45f) ? 90 : 0;
-    int total_rot = (auto_rot + opts.rot_y_deg) % 360;
-    if (total_rot != 0) {
-        float rad = float(total_rot) * (kPi / 180.0f);
+    auto rotate_y = [&](int deg) {
+        deg = ((deg % 360) + 360) % 360;
+        if (deg == 0) return;
+        float rad = float(deg) * (kPi / 180.0f);
         float cr = std::cos(rad), sr = std::sin(rad);
         for (auto& v : model.verts) {
             float x = v.pos.x * cr + v.pos.z * sr;
@@ -1016,7 +1061,38 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
             float nz = -v.nrm.x * sr + v.nrm.z * cr;
             v.nrm.x = nx; v.nrm.z = nz;
         }
+    };
+
+    // 1. Auto-detect T-pose arm axis (Bloody Roar arms stretch along X, toes/face point +Z!)
+    Vec3 raw_lo{1e9f, 1e9f, 1e9f}, raw_hi{-1e9f, -1e9f, -1e9f};
+    for (const auto& v : model.verts) {
+        raw_lo.x = std::min(raw_lo.x, v.pos.x); raw_hi.x = std::max(raw_hi.x, v.pos.x);
+        raw_lo.y = std::min(raw_lo.y, v.pos.y); raw_hi.y = std::max(raw_hi.y, v.pos.y);
+        raw_lo.z = std::min(raw_lo.z, v.pos.z); raw_hi.z = std::max(raw_hi.z, v.pos.z);
     }
+    if ((raw_hi.z - raw_lo.z) > (raw_hi.x - raw_lo.x) * 1.45f) {
+        rotate_y(270);  // -90 deg aligns Z-arms -> X-arms and +X front -> +Z front
+    }
+
+    // 1b. Auto-detect front vs back from feet (toes always extend forward of ankles along +Z!)
+    {
+        float y0 = 1e9f, y1 = -1e9f;
+        for (const auto& v : model.verts) { y0 = std::min(y0, v.pos.y); y1 = std::max(y1, v.pos.y); }
+        float h = std::max(y1 - y0, 1e-4f);
+        double foot_z = 0.0, ankle_z = 0.0;
+        size_t foot_n = 0, ankle_n = 0;
+        for (const auto& v : model.verts) {
+            float ry = (v.pos.y - y0) / h;
+            if (ry < 0.08f) { foot_z += v.pos.z; foot_n++; }
+            else if (ry >= 0.12f && ry <= 0.28f) { ankle_z += v.pos.z; ankle_n++; }
+        }
+        if (foot_n > 0 && ankle_n > 0) {
+            float dz = float(foot_z / double(foot_n) - ankle_z / double(ankle_n));
+            if (dz < -0.008f * h) rotate_y(180);  // Flip backwards character to face +Z
+        }
+    }
+    // 1c. Apply user manual Y rotation override on top
+    rotate_y(opts.rot_y_deg);
 
     // 2. Compute imported bbox and align feet/center/height to original Human fighter
     Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
@@ -1040,7 +1116,7 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
         v.pos.z = (v.pos.z - imp_cz) * scale + orig_cz;
     }
 
-    // 3. Build 3D spatial hash over original fighter vertices for fast nearest-vertex bone transfer
+    // 3. Build 3D spatial hash over original fighter reference vertices for K-NN weight transfer
     float cell = std::max(orig_h / 20.0f, 0.5f);
     float inv_cell = 1.0f / cell;
     auto cell_key = [](int32_t x, int32_t y, int32_t z) -> int64_t {
@@ -1056,15 +1132,29 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
         grid[cell_key(gx, gy, gz)].push_back(i);
     }
 
-    std::unordered_set<uint32_t> used_bones;
+    auto bone_dist = [&](uint32_t a, uint32_t b_j) -> float {
+        auto ia = orig.world_mtx.find(a);
+        auto ib = orig.world_mtx.find(b_j);
+        if (ia == orig.world_mtx.end() || ib == orig.world_mtx.end()) return 1e9f;
+        float dx = ia->second.m[0][3] - ib->second.m[0][3];
+        float dy = ia->second.m[1][3] - ib->second.m[1][3];
+        float dz = ia->second.m[2][3] - ib->second.m[2][3];
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    };
+
+    constexpr size_t kKnn = 12;
+    struct Cand { float d2; uint32_t bone; };
+    std::vector<Cand> cands;
+    cands.reserve(128);
+
     for (auto& v : model.verts) {
         int32_t gx = int32_t(std::floor(v.pos.x * inv_cell));
         int32_t gy = int32_t(std::floor(v.pos.y * inv_cell));
         int32_t gz = int32_t(std::floor(v.pos.z * inv_cell));
-        uint32_t best_jobj = orig.root_jobj;
-        float best_d2 = 1e30f;
+        cands.clear();
 
-        for (int rad_c = 1; rad_c <= 3 && best_d2 > 1e20f; ++rad_c) {
+        for (int rad_c = 1; rad_c <= 4 && cands.size() < kKnn * 2; ++rad_c) {
+            cands.clear();
             for (int dz = -rad_c; dz <= rad_c; ++dz)
                 for (int dy = -rad_c; dy <= rad_c; ++dy)
                     for (int dx = -rad_c; dx <= rad_c; ++dx) {
@@ -1075,20 +1165,90 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
                             float ex = v.pos.x - rp.pos.x;
                             float ey = v.pos.y - rp.pos.y;
                             float ez = v.pos.z - rp.pos.z;
-                            float d2 = ex * ex + ey * ey + ez * ez;
-                            if (d2 < best_d2) { best_d2 = d2; best_jobj = rp.jobj_ptr; }
+                            cands.push_back({ex * ex + ey * ey + ez * ez, rp.jobj_ptr});
                         }
                     }
         }
-        if (best_d2 > 1e20f) {
+        if (cands.empty()) {
             for (const auto& rp : orig.ref_points) {
                 float ex = v.pos.x - rp.pos.x, ey = v.pos.y - rp.pos.y, ez = v.pos.z - rp.pos.z;
-                float d2 = ex * ex + ey * ey + ez * ez;
-                if (d2 < best_d2) { best_d2 = d2; best_jobj = rp.jobj_ptr; }
+                cands.push_back({ex * ex + ey * ey + ez * ez, rp.jobj_ptr});
             }
         }
-        v.bone_jobj = best_jobj;
-        used_bones.insert(best_jobj);
+        size_t take = std::min(kKnn, cands.size());
+        std::nth_element(cands.begin(), cands.begin() + take, cands.end(),
+                         [](const Cand& a, const Cand& b_c) { return a.d2 < b_c.d2; });
+
+        // Distance-weighted vote among the K nearest original fighter vertices
+        std::array<std::pair<uint32_t, float>, kKnn> votes{};
+        size_t nvotes = 0;
+        for (size_t i = 0; i < take; ++i) {
+            float w = 1.0f / (cands[i].d2 + 0.04f);
+            uint32_t jb = cands[i].bone;
+            bool merged = false;
+            for (size_t k = 0; k < nvotes; ++k) {
+                if (votes[k].first == jb) { votes[k].second += w; merged = true; break; }
+            }
+            if (!merged && nvotes < kKnn) votes[nvotes++] = {jb, w};
+        }
+        std::sort(votes.begin(), votes.begin() + nvotes,
+                  [](const auto& a, const auto& b_v) { return a.second > b_v.second; });
+
+        v.bone_a = nvotes > 0 ? votes[0].first : orig.root_jobj;
+        v.bone_b = 0;
+        v.weight_q = 4;
+
+        // Smooth 2-bone joint blending when 2 nearby bones with verified inv_mtx share significant weight
+        if (nvotes >= 2) {
+            uint32_t ba = votes[0].first;
+            uint32_t bb = votes[1].first;
+            float wsum = votes[0].second + votes[1].second;
+            float ratio_b = wsum > 1e-6f ? (votes[1].second / wsum) : 0.0f;
+            if (ratio_b >= 0.28f &&
+                orig.valid_inv_mtx.count(ba) && orig.valid_inv_mtx.count(bb) &&
+                bone_dist(ba, bb) < 5.0f) {
+                // Canonicalize 50/50 smooth joint pair order so PObj bucket packing stays ultra-tight (~20 PObjs)
+                if (ba < bb) { v.bone_a = ba; v.bone_b = bb; }
+                else         { v.bone_a = bb; v.bone_b = ba; }
+                v.weight_q = 2;
+            }
+        }
+    }
+
+    // 4. 1-pass mesh-neighborhood smoothing: eliminate isolated single-vertex bone islands on limbs
+    std::vector<std::vector<uint32_t>> adj(model.verts.size());
+    for (const auto& t : model.tris) {
+        adj[t.i0].push_back(t.i1); adj[t.i0].push_back(t.i2);
+        adj[t.i1].push_back(t.i0); adj[t.i1].push_back(t.i2);
+        adj[t.i2].push_back(t.i0); adj[t.i2].push_back(t.i1);
+    }
+    std::vector<uint32_t> orig_ba(model.verts.size());
+    for (size_t i = 0; i < model.verts.size(); ++i) orig_ba[i] = model.verts[i].bone_a;
+    for (size_t i = 0; i < model.verts.size(); ++i) {
+        const auto& nb = adj[i];
+        if (nb.size() < 4) continue;
+        uint32_t self_b = orig_ba[i];
+        size_t same = 0;
+        uint32_t maj_b = self_b;
+        size_t maj_cnt = 0;
+        for (uint32_t ni : nb) {
+            uint32_t b_n = orig_ba[ni];
+            if (b_n == self_b) { same++; continue; }
+            size_t cnt = 0;
+            for (uint32_t nj : nb) if (orig_ba[nj] == b_n) cnt++;
+            if (cnt > maj_cnt) { maj_cnt = cnt; maj_b = b_n; }
+        }
+        if (same == 0 && maj_cnt * 4 >= nb.size() * 3) {
+            model.verts[i].bone_a = maj_b;
+            model.verts[i].bone_b = 0;
+            model.verts[i].weight_q = 4;
+        }
+    }
+
+    std::unordered_set<uint32_t> used_bones;
+    for (const auto& v : model.verts) {
+        used_bones.insert(v.bone_a);
+        if (v.bone_b) used_bones.insert(v.bone_b);
     }
     out_bones_used = uint32_t(used_bones.size());
 }
@@ -1199,35 +1359,64 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
         b.PutU32(mobj_ptr + 0x10u, 0u);
         b.PutU32(mobj_ptr + 0x14u, 0u);
 
-        // 7. Sort triangles by primary bone for tight 10-bone PObj bucket packing
+        // 7. Sort triangles by primary bone (and secondary bone) for tight <=10-envelope PObj packing
+        struct EnvKey {
+            uint32_t a = 0, b = 0;
+            uint8_t q = 4;  // 4=100%, 3=75/25, 2=50/50
+            bool operator==(const EnvKey& o) const { return a == o.a && b == o.b && q == o.q; }
+        };
+        struct EnvKeyHash {
+            size_t operator()(const EnvKey& k) const {
+                uint64_t h = (uint64_t(k.a) << 32) ^ (uint64_t(k.b) << 3) ^ uint64_t(k.q);
+                return size_t(h ^ (h >> 33));
+            }
+        };
+        auto vert_env = [&](uint32_t vi) -> EnvKey {
+            const auto& v = model.verts[vi];
+            return {v.bone_a, v.weight_q < 4 ? v.bone_b : 0u, v.weight_q};
+        };
+
         std::sort(tlist.begin(), tlist.end(), [&](const ImpTri& a, const ImpTri& b_t) {
-            return model.verts[a.i0].bone_jobj < model.verts[b_t.i0].bone_jobj;
+            const auto& va = model.verts[a.i0];
+            const auto& vb = model.verts[b_t.i0];
+            if (va.bone_a != vb.bone_a) return va.bone_a < vb.bone_a;
+            if (va.bone_b != vb.bone_b) return va.bone_b < vb.bone_b;
+            return va.weight_q > vb.weight_q;
         });
 
         struct PobjBucket {
-            std::vector<uint32_t> bones;
-            std::unordered_map<uint32_t, uint32_t> bone_slot;
+            std::vector<EnvKey> envs;
+            std::unordered_map<EnvKey, uint32_t, EnvKeyHash> env_slot;
             std::vector<ImpTri> tris;
         };
         std::vector<PobjBucket> buckets;
         for (const auto& t : tlist) {
-            uint32_t b0 = model.verts[t.i0].bone_jobj;
-            uint32_t b1 = model.verts[t.i1].bone_jobj;
-            uint32_t b2 = model.verts[t.i2].bone_jobj;
-            auto fits = [&](const PobjBucket& bk) {
+            EnvKey e0 = vert_env(t.i0), e1 = vert_env(t.i1), e2 = vert_env(t.i2);
+            int best_idx = -1;
+            uint32_t best_add = 99;
+            for (int bi = int(buckets.size()) - 1; bi >= 0; --bi) {
+                const auto& bk = buckets[size_t(bi)];
+                if (bk.tris.size() >= 2000) continue;
                 uint32_t add = 0;
-                if (!bk.bone_slot.count(b0)) add++;
-                if (b1 != b0 && !bk.bone_slot.count(b1)) add++;
-                if (b2 != b0 && b2 != b1 && !bk.bone_slot.count(b2)) add++;
-                return bk.bones.size() + add <= kMaxBonesPerPobj && bk.tris.size() < 2000;
-            };
-            if (buckets.empty() || !fits(buckets.back())) buckets.emplace_back();
-            auto& bk = buckets.back();
-            for (uint32_t jb : {b0, b1, b2}) {
-                if (!bk.bone_slot.count(jb)) {
-                    uint32_t slot = uint32_t(bk.bones.size());
-                    bk.bone_slot[jb] = slot;
-                    bk.bones.push_back(jb);
+                if (!bk.env_slot.count(e0)) add++;
+                if (!(e1 == e0) && !bk.env_slot.count(e1)) add++;
+                if (!(e2 == e0) && !(e2 == e1) && !bk.env_slot.count(e2)) add++;
+                if (bk.envs.size() + add <= kMaxBonesPerPobj && add < best_add) {
+                    best_add = add;
+                    best_idx = bi;
+                    if (add == 0) break;
+                }
+            }
+            if (best_idx < 0) {
+                best_idx = int(buckets.size());
+                buckets.emplace_back();
+            }
+            auto& bk = buckets[size_t(best_idx)];
+            for (const EnvKey& ek : {e0, e1, e2}) {
+                if (!bk.env_slot.count(ek)) {
+                    uint32_t slot = uint32_t(bk.envs.size());
+                    bk.env_slot[ek] = slot;
+                    bk.envs.push_back(ek);
                 }
             }
             bk.tris.push_back(t);
@@ -1236,15 +1425,28 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
         // Emit PObjs for this material
         std::vector<uint32_t> pobj_ptrs;
         for (const auto& bk : buckets) {
-            // 7a. Envelopes: one single-bone envelope [{jobj, 1.0f}, {0, 0}] per bone in bucket
+            // 7a. Envelopes: 1-bone [{a, 1.0f}, {0, 0}] or 2-bone [{a, wA}, {b, wB}, {0, 0}]
             std::vector<uint32_t> env_entries;
-            for (uint32_t jb : bk.bones) {
-                uint32_t ep = b.Alloc(16u, 4);
-                b.PutPtrAlways(ep + 0u, jb);
-                b.PutF32(ep + 4u, 1.0f);
-                b.PutU32(ep + 8u, 0u);
-                b.PutF32(ep + 12u, 0.0f);
-                env_entries.push_back(ep);
+            for (const EnvKey& ek : bk.envs) {
+                if (ek.q == 4 || ek.b == 0) {
+                    uint32_t ep = b.Alloc(16u, 4);
+                    b.PutPtrAlways(ep + 0u, ek.a);
+                    b.PutF32(ep + 4u, 1.0f);
+                    b.PutU32(ep + 8u, 0u);
+                    b.PutF32(ep + 12u, 0.0f);
+                    env_entries.push_back(ep);
+                } else {
+                    float wA = (ek.q == 2) ? 0.5f : 0.75f;
+                    float wB = 1.0f - wA;
+                    uint32_t ep = b.Alloc(24u, 4);
+                    b.PutPtrAlways(ep + 0u, ek.a);
+                    b.PutF32(ep + 4u, wA);
+                    b.PutPtrAlways(ep + 8u, ek.b);
+                    b.PutF32(ep + 12u, wB);
+                    b.PutU32(ep + 16u, 0u);
+                    b.PutF32(ep + 20u, 0.0f);
+                    env_entries.push_back(ep);
+                }
             }
             uint32_t env_arr_ptr = b.Alloc((env_entries.size() + 1) * 4u, 4);
             for (size_t i = 0; i < env_entries.size(); ++i) {
@@ -1253,16 +1455,25 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
             b.PutU32(env_arr_ptr + uint32_t(env_entries.size() * 4), 0u);
 
             // 7b. Vertex buffer (32-byte zero header + total_tris * 3 * 36 bytes)
+            //     - 1-bone envelope (w == 1.0): bone-local space (inv_world_mtx[bone_a] * pos)
+            //     - 2-bone envelope (w < 1.0):  bind-pose world space (0x1D586 multiplies mtx * inv_mtx)
             uint32_t total_verts = uint32_t(bk.tris.size()) * 3u;
             uint32_t vb_ptr = b.Alloc(0x20u + size_t(total_verts) * 36u, 16);
             uint32_t vcur = vb_ptr + 0x20u;
             for (const auto& t : bk.tris) {
                 for (uint32_t vi : {t.i0, t.i1, t.i2}) {
                     const auto& v = model.verts[vi];
-                    uint32_t slot = bk.bone_slot.at(v.bone_jobj);
-                    auto inv_it = orig.inv_world_mtx.find(v.bone_jobj);
-                    Vec3 lp = (inv_it != orig.inv_world_mtx.end()) ? XformPt(inv_it->second, v.pos) : v.pos;
-                    Vec3 ln = (inv_it != orig.inv_world_mtx.end()) ? XformDir(inv_it->second, v.nrm) : v.nrm;
+                    EnvKey ek = vert_env(vi);
+                    uint32_t slot = bk.env_slot.at(ek);
+                    Vec3 lp = v.pos;
+                    Vec3 ln = v.nrm;
+                    if (ek.q == 4 || ek.b == 0) {
+                        auto inv_it = orig.inv_world_mtx.find(ek.a);
+                        if (inv_it != orig.inv_world_mtx.end()) {
+                            lp = XformPt(inv_it->second, v.pos);
+                            ln = XformDir(inv_it->second, v.nrm);
+                        }
+                    }
                     float vbuf[9] = {lp.x, lp.y, lp.z, float(slot * 3u), ln.x, ln.y, ln.z, v.uv.x, v.uv.y};
                     std::memcpy(b.data.data() + vcur, vbuf, 36u);
                     vcur += 36u;
