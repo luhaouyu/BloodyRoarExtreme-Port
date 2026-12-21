@@ -28,6 +28,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
     public interface Callbacks {
         void onSettingsChanged(SettingsStore updated);
         void onStartLayoutEditor();
+        void onPickHumanModel(String charCode, String charName, int costumeSlot, int rotYDeg, int scalePct);
         void onCloseOverlay();
         void onExitToLauncher();
     }
@@ -35,10 +36,25 @@ public class ConsoleOverlayMenu extends FrameLayout {
     public static final int TAB_PERFORMANCE = 0;
     public static final int TAB_CONTROLS = 1;
     public static final int TAB_AUDIO = 2;
-    public static final int TAB_SYSTEM = 3;
-    public static final int TAB_LOGS = 4;
+    public static final int TAB_MODS = 3;
+    public static final int TAB_SYSTEM = 4;
+    public static final int TAB_LOGS = 5;
 
-    private static final String[] TABS = {"PERFORMANCE", "CONTROLS", "AUDIO", "SYSTEM", "LOGS"};
+    private static final String[] TABS = {"PERFORMANCE", "CONTROLS", "AUDIO", "MODS", "SYSTEM", "LOGS"};
+
+    private static final String[] MOD_CHAR_CODES = {
+        "yug", "ali", "bak", "lon", "she", "gad", "mar", "jen",
+        "stu", "bus", "uli", "xio", "koh", "ura", "chr", "gan", "fan"
+    };
+    private static final String[] MOD_CHAR_NAMES = {
+        "Yugo", "Alice", "Bakuryu", "Long", "Shenlong", "Gado", "Shina (Marvel)", "Jenny",
+        "Stun", "Busuzima", "Uriko", "Xion", "Kohryu", "Uranus", "Chronos", "Ganesha", "Fang"
+    };
+
+    private int modCharIndex = 0;
+    private int modCostumeSlot = 0;  // 0=P1 (0000), 1=P2 (0100), 2=Both
+    private int modRotDeg = 0;       // 0, 90, 180, 270
+    private int modScalePct = 100;   // 80..120
 
     private final SettingsStore settings;
     private final Callbacks callbacks;
@@ -223,6 +239,10 @@ public class ConsoleOverlayMenu extends FrameLayout {
         return currentTab;
     }
 
+    public void refreshCurrentTab() {
+        rebuildTabContent();
+    }
+
     public void handleGamepadNav(int action) {
         if (getVisibility() != VISIBLE) return;
         switch (action) {
@@ -385,6 +405,51 @@ public class ConsoleOverlayMenu extends FrameLayout {
             addOptionRow("Latency Buffer", () -> latNames[settings.audioLatency % latNames.length], dir -> {
                 settings.audioLatency = (settings.audioLatency + (dir == 0 ? 1 : dir) + latNames.length) % latNames.length;
             });
+
+        } else if (currentTab == TAB_MODS) {
+            addOptionRow("Fighter (Human)", () -> MOD_CHAR_NAMES[modCharIndex], dir -> {
+                modCharIndex = (modCharIndex + (dir < 0 ? -1 : 1) + MOD_CHAR_CODES.length) % MOD_CHAR_CODES.length;
+                rebuildTabContent();
+            });
+            final String[] slots = {"P1 (0000)", "P2 (0100)", "Both"};
+            addOptionRow("Costume Slot", () -> slots[modCostumeSlot % slots.length], dir -> {
+                modCostumeSlot = (modCostumeSlot + (dir < 0 ? -1 : 1) + slots.length) % slots.length;
+                rebuildTabContent();
+            });
+            final int[] rots = {0, 90, 180, 270};
+            addOptionRow("Model Rotation", () -> modRotDeg + "\u00B0", dir -> {
+                int pos = indexOf(rots, modRotDeg, 0);
+                modRotDeg = rots[(pos + (dir < 0 ? -1 : 1) + rots.length) % rots.length];
+            });
+            final int[] mscales = {80, 90, 100, 110, 120};
+            addOptionRow("Scale Adjust", () -> modScalePct + "%", dir -> {
+                int pos = indexOf(mscales, modScalePct, 2);
+                modScalePct = mscales[(pos + (dir < 0 ? -1 : 1) + mscales.length) % mscales.length];
+            });
+            boolean hasMod = false;
+            try {
+                hasMod = NativeEngine.nativeHasHumanMod(MOD_CHAR_CODES[modCharIndex], modCostumeSlot);
+            } catch (UnsatisfiedLinkError ignored) {}
+            addInfoRow("Status (" + MOD_CHAR_NAMES[modCharIndex] + ")", hasMod ? "CUSTOM 3D MOD ACTIVE" : "Original");
+            addActionRow("Import 3D Model (.GLB / .OBJ)", "IMPORT", () -> {
+                if (callbacks != null) {
+                    callbacks.onPickHumanModel(MOD_CHAR_CODES[modCharIndex], MOD_CHAR_NAMES[modCharIndex],
+                            modCostumeSlot, modRotDeg, modScalePct);
+                }
+            });
+            addActionRow("Reset " + MOD_CHAR_NAMES[modCharIndex] + " to Original", "RESET", () -> {
+                try {
+                    NativeEngine.nativeResetHumanModel(MOD_CHAR_CODES[modCharIndex], modCostumeSlot);
+                } catch (UnsatisfiedLinkError ignored) {}
+                rebuildTabContent();
+            });
+            addActionRow("Reset All Human Mods", "CLEAR ALL", () -> {
+                try {
+                    NativeEngine.nativeResetAllHumanModels();
+                } catch (UnsatisfiedLinkError ignored) {}
+                rebuildTabContent();
+            });
+            addInfoRow("Tip", "Use T-Pose/A-Pose .glb (Sketchfab). Beast stays original!");
 
         } else if (currentTab == TAB_SYSTEM) {
             addToggleRow("FPS & Speed HUD", () -> settings.showFpsHud, v -> settings.showFpsHud = v);

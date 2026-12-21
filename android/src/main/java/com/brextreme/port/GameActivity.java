@@ -45,9 +45,16 @@ public class GameActivity extends SDLActivity {
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Handler macroKeyHandler = new Handler(Looper.getMainLooper());
     private static final int REQUEST_PICK_ISO = 4401;
+    private static final int REQUEST_PICK_MODEL = 4402;
     private static final long MACRO_TAP_DOWN_MS = 55;
     private static final long MACRO_TAP_INTERVAL_MS = 110;
     private boolean hudRunning = false;
+
+    private String pendingModCharCode = "yug";
+    private String pendingModCharName = "Yugo";
+    private int pendingModCostumeSlot = 0;
+    private int pendingModRotDeg = 0;
+    private int pendingModScalePct = 100;
 
     @Override
     protected String[] getLibraries() {
@@ -138,11 +145,32 @@ public class GameActivity extends SDLActivity {
         }
     }
 
+    private void pickHumanModel(String charCode, String charName, int costumeSlot, int rotYDeg, int scalePct) {
+        pendingModCharCode = charCode;
+        pendingModCharName = charName;
+        pendingModCostumeSlot = costumeSlot;
+        pendingModRotDeg = rotYDeg;
+        pendingModScalePct = scalePct;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQUEST_PICK_MODEL);
+        } catch (Exception ignored) {
+            android.widget.Toast.makeText(this, "Tidak bisa membuka file picker", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_PICK_ISO || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
+        if (requestCode == REQUEST_PICK_MODEL) {
+            handlePickedHumanModel(uri);
+            return;
+        }
+        if (requestCode != REQUEST_PICK_ISO) return;
         ProjectStorage.saveCustomUri(this, uri);
         try {
             if (safIsoFd != null) safIsoFd.close();
@@ -157,6 +185,49 @@ public class GameActivity extends SDLActivity {
         } catch (Exception e) {
             android.widget.Toast.makeText(this, "Gagal membuka ISO: " + e.getMessage(), android.widget.Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void handlePickedHumanModel(Uri uri) {
+        final String charCode = pendingModCharCode;
+        final String charName = pendingModCharName;
+        final int slot = pendingModCostumeSlot;
+        final int rot = pendingModRotDeg;
+        final int scale = pendingModScalePct;
+        android.widget.Toast.makeText(this, "Auto-rigging " + charName + " (Human)...", android.widget.Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            File tmp = new File(getCacheDir(), "import_model.tmp");
+            String msg;
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                 java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                if (in == null) throw new Exception("Unable to read selected file");
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            } catch (Exception e) {
+                final String err = "Failed reading model: " + e.getMessage();
+                uiHandler.post(() -> android.widget.Toast.makeText(this, err, android.widget.Toast.LENGTH_LONG).show());
+                return;
+            }
+            try {
+                String res = NativeEngine.nativeImportHumanModel(tmp.getAbsolutePath(), charCode, slot, rot, scale);
+                if (res != null && res.startsWith("OK|")) {
+                    msg = charName + ": " + res.substring(3);
+                } else if (res != null && res.startsWith("ERR|")) {
+                    msg = "Import failed: " + res.substring(4);
+                } else {
+                    msg = "Import finished";
+                }
+            } catch (Throwable t) {
+                msg = "Import error: " + t.getMessage();
+            } finally {
+                tmp.delete();
+            }
+            final String finalMsg = msg;
+            uiHandler.post(() -> {
+                android.widget.Toast.makeText(this, finalMsg, android.widget.Toast.LENGTH_LONG).show();
+                if (overlayMenu != null) overlayMenu.refreshCurrentTab();
+            });
+        }, "ModelImporter").start();
     }
 
     private void buildOverlays() {
@@ -237,6 +308,11 @@ public class GameActivity extends SDLActivity {
                 overlayMenu.setVisibility(View.GONE);
                 padView.setEditMode(true);
                 updatePadVisibility();
+            }
+
+            @Override
+            public void onPickHumanModel(String charCode, String charName, int costumeSlot, int rotYDeg, int scalePct) {
+                pickHumanModel(charCode, charName, costumeSlot, rotYDeg, scalePct);
             }
 
             @Override

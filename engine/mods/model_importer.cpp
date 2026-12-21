@@ -1,0 +1,1458 @@
+#include "mods/model_importer.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "core/log.h"
+#include "core/storage.h"
+#include "kernel/disc.h"
+
+namespace fs = std::filesystem;
+
+namespace br::jni {
+// Implemented in engine/core/jni_bridge.cpp on Android (uses BitmapFactory); stubbed on desktop.
+bool DecodeImageRgba(const uint8_t* encoded, size_t len, int target_dim, std::vector<uint8_t>& out_rgba);
+}  // namespace br::jni
+
+namespace br::mods {
+
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+constexpr uint32_t kHsdBias = 0x20u;
+constexpr uint32_t kMaxTriangles = 20000u;
+constexpr uint32_t kMaxBonesPerPobj = 10u;
+constexpr uint32_t kMaxTrisPerStrip = 50u;  // 150 verts <= original max 157
+
+// ------------------------------------------------------------ Math Helpers
+
+struct Vec2 { float x = 0, y = 0; };
+struct Vec3 { float x = 0, y = 0, z = 0; };
+struct Mat4 { float m[4][4] = {{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}; };
+
+Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+
+Vec3 Cross(Vec3 a, Vec3 b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+Vec3 Normalize(Vec3 v) {
+    float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    return l > 1e-6f ? Vec3{v.x / l, v.y / l, v.z / l} : Vec3{0.0f, 1.0f, 0.0f};
+}
+
+Mat4 Mul(const Mat4& a, const Mat4& b) {
+    Mat4 c{};
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float s = 0;
+            for (int k = 0; k < 4; ++k) s += a.m[i][k] * b.m[k][j];
+            c.m[i][j] = s;
+        }
+    return c;
+}
+
+Mat4 MakeTrsEuler(Vec3 t, Vec3 r, Vec3 s) {
+    float cx = std::cos(r.x), sx = std::sin(r.x);
+    float cy = std::cos(r.y), sy = std::sin(r.y);
+    float cz = std::cos(r.z), sz = std::sin(r.z);
+    float r00 = cy * cz;
+    float r01 = cz * sx * sy - cx * sz;
+    float r02 = cx * cz * sy + sx * sz;
+    float r10 = cy * sz;
+    float r11 = cx * cz + sx * sy * sz;
+    float r12 = cx * sy * sz - cz * sx;
+    float r20 = -sy;
+    float r21 = cy * sx;
+    float r22 = cx * cy;
+    Mat4 o{};
+    o.m[0][0] = r00 * s.x; o.m[0][1] = r01 * s.y; o.m[0][2] = r02 * s.z; o.m[0][3] = t.x;
+    o.m[1][0] = r10 * s.x; o.m[1][1] = r11 * s.y; o.m[1][2] = r12 * s.z; o.m[1][3] = t.y;
+    o.m[2][0] = r20 * s.x; o.m[2][1] = r21 * s.y; o.m[2][2] = r22 * s.z; o.m[2][3] = t.z;
+    o.m[3][0] = 0; o.m[3][1] = 0; o.m[3][2] = 0; o.m[3][3] = 1;
+    return o;
+}
+
+Mat4 MakeTrsQuat(Vec3 t, float qx, float qy, float qz, float qw, Vec3 s) {
+    float n = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+    if (n > 1e-6f) { qx /= n; qy /= n; qz /= n; qw /= n; }
+    else { qx = qy = qz = 0; qw = 1; }
+    float xx = qx * qx, yy = qy * qy, zz = qz * qz;
+    float xy = qx * qy, xz = qx * qz, yz = qy * qz;
+    float wx = qw * qx, wy = qw * qy, wz = qw * qz;
+    Mat4 o{};
+    o.m[0][0] = (1 - 2 * (yy + zz)) * s.x; o.m[0][1] = 2 * (xy - wz) * s.y;       o.m[0][2] = 2 * (xz + wy) * s.z;       o.m[0][3] = t.x;
+    o.m[1][0] = 2 * (xy + wz) * s.x;       o.m[1][1] = (1 - 2 * (xx + zz)) * s.y; o.m[1][2] = 2 * (yz - wx) * s.z;       o.m[1][3] = t.y;
+    o.m[2][0] = 2 * (xz - wy) * s.x;       o.m[2][1] = 2 * (yz + wx) * s.y;       o.m[2][2] = (1 - 2 * (xx + yy)) * s.z; o.m[2][3] = t.z;
+    o.m[3][0] = 0; o.m[3][1] = 0; o.m[3][2] = 0; o.m[3][3] = 1;
+    return o;
+}
+
+// Invert affine 4x4 matrix (top-left 3x3 + translation)
+Mat4 InvertAffine(const Mat4& a) {
+    float a00 = a.m[0][0], a01 = a.m[0][1], a02 = a.m[0][2];
+    float a10 = a.m[1][0], a11 = a.m[1][1], a12 = a.m[1][2];
+    float a20 = a.m[2][0], a21 = a.m[2][1], a22 = a.m[2][2];
+    float c00 = a11 * a22 - a12 * a21;
+    float c01 = -(a10 * a22 - a12 * a20);
+    float c02 = a10 * a21 - a11 * a20;
+    float det = a00 * c00 + a01 * c01 + a02 * c02;
+    Mat4 inv{};
+    if (std::fabs(det) < 1e-8f) return inv;
+    float id = 1.0f / det;
+    inv.m[0][0] = c00 * id;
+    inv.m[0][1] = -(a01 * a22 - a02 * a21) * id;
+    inv.m[0][2] = (a01 * a12 - a02 * a11) * id;
+    inv.m[1][0] = c01 * id;
+    inv.m[1][1] = (a00 * a22 - a02 * a20) * id;
+    inv.m[1][2] = -(a00 * a12 - a02 * a10) * id;
+    inv.m[2][0] = c02 * id;
+    inv.m[2][1] = -(a00 * a21 - a01 * a20) * id;
+    inv.m[2][2] = (a00 * a11 - a01 * a10) * id;
+    float tx = a.m[0][3], ty = a.m[1][3], tz = a.m[2][3];
+    inv.m[0][3] = -(inv.m[0][0] * tx + inv.m[0][1] * ty + inv.m[0][2] * tz);
+    inv.m[1][3] = -(inv.m[1][0] * tx + inv.m[1][1] * ty + inv.m[1][2] * tz);
+    inv.m[2][3] = -(inv.m[2][0] * tx + inv.m[2][1] * ty + inv.m[2][2] * tz);
+    return inv;
+}
+
+Vec3 XformPt(const Mat4& M, Vec3 p) {
+    return {
+        M.m[0][0] * p.x + M.m[0][1] * p.y + M.m[0][2] * p.z + M.m[0][3],
+        M.m[1][0] * p.x + M.m[1][1] * p.y + M.m[1][2] * p.z + M.m[1][3],
+        M.m[2][0] * p.x + M.m[2][1] * p.y + M.m[2][2] * p.z + M.m[2][3],
+    };
+}
+
+Vec3 XformDir(const Mat4& M, Vec3 v) {
+    return Normalize({
+        M.m[0][0] * v.x + M.m[0][1] * v.y + M.m[0][2] * v.z,
+        M.m[1][0] * v.x + M.m[1][1] * v.y + M.m[1][2] * v.z,
+        M.m[2][0] * v.x + M.m[2][1] * v.y + M.m[2][2] * v.z,
+    });
+}
+
+// ------------------------------------------------------------ Imported Mesh IR
+
+struct ImpVertex {
+    Vec3 pos;
+    Vec3 nrm;
+    Vec2 uv;
+    uint32_t bone_jobj = 0;  // Assigned during auto-rig
+};
+
+struct ImpTri {
+    uint32_t i0 = 0, i1 = 0, i2 = 0;
+    int mat_idx = 0;
+};
+
+struct ImpMaterial {
+    std::array<uint8_t, 4> base_color = {215, 215, 220, 255};
+    std::vector<uint8_t> encoded_tex;  // Raw PNG/JPEG/WEBP bytes if embedded
+    int tex_w = 0, tex_h = 0;
+    std::vector<uint8_t> dxt1;         // Encoded DXT1 blocks
+};
+
+struct ImpModel {
+    std::vector<ImpVertex> verts;
+    std::vector<ImpTri> tris;
+    std::vector<ImpMaterial> mats;
+};
+
+// ------------------------------------------------------------ Tiny JSON Parser (for glTF 2.0)
+
+struct JVal {
+    enum Type { Null, Bool, Num, Str, Arr, Obj } type = Null;
+    double num = 0;
+    bool b = false;
+    std::string str;
+    std::vector<JVal> arr;
+    std::map<std::string, JVal> obj;
+
+    const JVal* get(const std::string& k) const {
+        if (type != Obj) return nullptr;
+        auto it = obj.find(k);
+        return it == obj.end() ? nullptr : &it->second;
+    }
+    int as_int(int def = 0) const { return type == Num ? int(num) : def; }
+    float as_float(float def = 0.0f) const { return type == Num ? float(num) : def; }
+};
+
+struct JParser {
+    const char* s = nullptr;
+    size_t len = 0, pos = 0;
+
+    void skip() {
+        while (pos < len && (unsigned char)s[pos] <= ' ') ++pos;
+    }
+    bool parse_str(std::string& out) {
+        if (pos >= len || s[pos] != '"') return false;
+        ++pos;
+        out.clear();
+        while (pos < len) {
+            char c = s[pos++];
+            if (c == '"') return true;
+            if (c == '\\' && pos < len) {
+                char e = s[pos++];
+                if (e == '"' || e == '\\' || e == '/') out.push_back(e);
+                else if (e == 'n') out.push_back('\n');
+                else if (e == 'r') out.push_back('\r');
+                else if (e == 't') out.push_back('\t');
+                else if (e == 'u' && pos + 4 <= len) { pos += 4; out.push_back('?'); }
+            } else {
+                out.push_back(c);
+            }
+        }
+        return false;
+    }
+    bool parse(JVal& out, int depth = 0) {
+        if (depth > 64) return false;
+        skip();
+        if (pos >= len) return false;
+        char c = s[pos];
+        if (c == '{') {
+            ++pos;
+            out.type = JVal::Obj;
+            skip();
+            if (pos < len && s[pos] == '}') { ++pos; return true; }
+            while (pos < len) {
+                skip();
+                std::string k;
+                if (!parse_str(k)) return false;
+                skip();
+                if (pos >= len || s[pos++] != ':') return false;
+                JVal v;
+                if (!parse(v, depth + 1)) return false;
+                out.obj[std::move(k)] = std::move(v);
+                skip();
+                if (pos < len && s[pos] == ',') { ++pos; continue; }
+                if (pos < len && s[pos] == '}') { ++pos; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (c == '[') {
+            ++pos;
+            out.type = JVal::Arr;
+            skip();
+            if (pos < len && s[pos] == ']') { ++pos; return true; }
+            while (pos < len) {
+                JVal v;
+                if (!parse(v, depth + 1)) return false;
+                out.arr.push_back(std::move(v));
+                skip();
+                if (pos < len && s[pos] == ',') { ++pos; continue; }
+                if (pos < len && s[pos] == ']') { ++pos; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (c == '"') {
+            out.type = JVal::Str;
+            return parse_str(out.str);
+        }
+        if (c == 't' && pos + 4 <= len && std::memcmp(s + pos, "true", 4) == 0) {
+            out.type = JVal::Bool; out.b = true; pos += 4; return true;
+        }
+        if (c == 'f' && pos + 5 <= len && std::memcmp(s + pos, "false", 5) == 0) {
+            out.type = JVal::Bool; out.b = false; pos += 5; return true;
+        }
+        if (c == 'n' && pos + 4 <= len && std::memcmp(s + pos, "null", 4) == 0) {
+            out.type = JVal::Null; pos += 4; return true;
+        }
+        // Number
+        char* endp = nullptr;
+        out.num = std::strtod(s + pos, &endp);
+        if (endp == s + pos) return false;
+        out.type = JVal::Num;
+        pos = size_t(endp - s);
+        return true;
+    }
+};
+
+// ------------------------------------------------------------ GLB (glTF 2.0) Loader
+
+bool LoadGlb(const std::vector<uint8_t>& raw, ImpModel& out, std::string& err) {
+    if (raw.size() < 20) { err = "GLB file too small"; return false; }
+    uint32_t magic, ver, total_len;
+    std::memcpy(&magic, raw.data(), 4);
+    std::memcpy(&ver, raw.data() + 4, 4);
+    std::memcpy(&total_len, raw.data() + 8, 4);
+    if (magic != 0x46546C67u || ver != 2u) { err = "Not a valid glTF 2.0 GLB file"; return false; }
+
+    const char* json_ptr = nullptr;
+    size_t json_len = 0;
+    const uint8_t* bin_ptr = nullptr;
+    size_t bin_len = 0;
+
+    size_t off = 12;
+    while (off + 8 <= raw.size()) {
+        uint32_t clen, ctype;
+        std::memcpy(&clen, raw.data() + off, 4);
+        std::memcpy(&ctype, raw.data() + off + 4, 4);
+        off += 8;
+        if (off + clen > raw.size()) break;
+        if (ctype == 0x4E4F534Au && !json_ptr) { json_ptr = reinterpret_cast<const char*>(raw.data() + off); json_len = clen; }
+        else if (ctype == 0x004E4942u && !bin_ptr) { bin_ptr = raw.data() + off; bin_len = clen; }
+        off += clen;
+    }
+    if (!json_ptr || !bin_ptr) { err = "GLB missing JSON or BIN chunk"; return false; }
+
+    JVal root;
+    JParser jp{json_ptr, json_len, 0};
+    if (!jp.parse(root) || root.type != JVal::Obj) { err = "Failed to parse GLB JSON"; return false; }
+
+    const JVal* bviews = root.get("bufferViews");
+    const JVal* accs = root.get("accessors");
+    const JVal* meshes = root.get("meshes");
+    if (!bviews || !accs || !meshes || meshes->arr.empty()) { err = "GLB contains no meshes"; return false; }
+
+    auto get_bv = [&](int bv_idx, const uint8_t*& ptr, size_t& byte_len, size_t& byte_stride) -> bool {
+        if (bv_idx < 0 || size_t(bv_idx) >= bviews->arr.size()) return false;
+        const JVal& bv = bviews->arr[size_t(bv_idx)];
+        size_t boff = size_t(bv.get("byteOffset") ? bv.get("byteOffset")->as_int(0) : 0);
+        byte_len = size_t(bv.get("byteLength") ? bv.get("byteLength")->as_int(0) : 0);
+        byte_stride = size_t(bv.get("byteStride") ? bv.get("byteStride")->as_int(0) : 0);
+        if (boff + byte_len > bin_len) return false;
+        ptr = bin_ptr + boff;
+        return true;
+    };
+
+    auto comp_size = [](int ctype) -> size_t {
+        switch (ctype) {
+            case 5120: case 5121: return 1;
+            case 5122: case 5123: return 2;
+            case 5125: case 5126: return 4;
+            default: return 0;
+        }
+    };
+    auto type_elems = [](const std::string& t) -> size_t {
+        if (t == "SCALAR") return 1;
+        if (t == "VEC2") return 2;
+        if (t == "VEC3") return 3;
+        if (t == "VEC4") return 4;
+        return 0;
+    };
+    auto read_float = [](const uint8_t* p, int ctype, bool norm) -> float {
+        if (ctype == 5126) { float f; std::memcpy(&f, p, 4); return f; }
+        if (ctype == 5121) return norm ? (float(p[0]) / 255.0f) : float(p[0]);
+        if (ctype == 5120) { int8_t v = int8_t(p[0]); return norm ? std::max(-1.0f, float(v) / 127.0f) : float(v); }
+        if (ctype == 5123) { uint16_t v; std::memcpy(&v, p, 2); return norm ? (float(v) / 65535.0f) : float(v); }
+        if (ctype == 5122) { int16_t v; std::memcpy(&v, p, 2); return norm ? std::max(-1.0f, float(v) / 32767.0f) : float(v); }
+        if (ctype == 5125) { uint32_t v; std::memcpy(&v, p, 4); return float(v); }
+        return 0.0f;
+    };
+    auto read_u32 = [](const uint8_t* p, int ctype) -> uint32_t {
+        if (ctype == 5121) return p[0];
+        if (ctype == 5123) { uint16_t v; std::memcpy(&v, p, 2); return v; }
+        if (ctype == 5125) { uint32_t v; std::memcpy(&v, p, 4); return v; }
+        return 0;
+    };
+
+    auto read_accessor_floats = [&](int acc_idx, size_t want_elems, std::vector<float>& dst) -> bool {
+        if (acc_idx < 0 || size_t(acc_idx) >= accs->arr.size()) return false;
+        const JVal& ac = accs->arr[size_t(acc_idx)];
+        int bv_idx = ac.get("bufferView") ? ac.get("bufferView")->as_int(-1) : -1;
+        int ctype = ac.get("componentType") ? ac.get("componentType")->as_int(0) : 0;
+        size_t count = size_t(ac.get("count") ? ac.get("count")->as_int(0) : 0);
+        size_t aoff = size_t(ac.get("byteOffset") ? ac.get("byteOffset")->as_int(0) : 0);
+        bool norm = ac.get("normalized") && ac.get("normalized")->type == JVal::Bool && ac.get("normalized")->b;
+        std::string ts = ac.get("type") ? ac.get("type")->str : "";
+        size_t ne = type_elems(ts);
+        size_t cs = comp_size(ctype);
+        if (!ne || !cs || count == 0) return false;
+        const uint8_t* ptr = nullptr;
+        size_t blen = 0, stride = 0;
+        if (!get_bv(bv_idx, ptr, blen, stride)) return false;
+        if (stride == 0) stride = ne * cs;
+        if (aoff + (count - 1) * stride + ne * cs > blen) return false;
+        dst.assign(count * want_elems, 0.0f);
+        size_t copy_n = std::min(ne, want_elems);
+        for (size_t i = 0; i < count; ++i) {
+            const uint8_t* ep = ptr + aoff + i * stride;
+            for (size_t k = 0; k < copy_n; ++k) dst[i * want_elems + k] = read_float(ep + k * cs, ctype, norm);
+        }
+        return true;
+    };
+
+    auto read_accessor_indices = [&](int acc_idx, std::vector<uint32_t>& dst) -> bool {
+        if (acc_idx < 0 || size_t(acc_idx) >= accs->arr.size()) return false;
+        const JVal& ac = accs->arr[size_t(acc_idx)];
+        int bv_idx = ac.get("bufferView") ? ac.get("bufferView")->as_int(-1) : -1;
+        int ctype = ac.get("componentType") ? ac.get("componentType")->as_int(0) : 0;
+        size_t count = size_t(ac.get("count") ? ac.get("count")->as_int(0) : 0);
+        size_t aoff = size_t(ac.get("byteOffset") ? ac.get("byteOffset")->as_int(0) : 0);
+        size_t cs = comp_size(ctype);
+        if (!cs || count == 0) return false;
+        const uint8_t* ptr = nullptr;
+        size_t blen = 0, stride = 0;
+        if (!get_bv(bv_idx, ptr, blen, stride)) return false;
+        if (stride == 0) stride = cs;
+        if (aoff + (count - 1) * stride + cs > blen) return false;
+        dst.resize(count);
+        for (size_t i = 0; i < count; ++i) dst[i] = read_u32(ptr + aoff + i * stride, ctype);
+        return true;
+    };
+
+    // Parse materials & embedded textures
+    const JVal* jmats = root.get("materials");
+    const JVal* jtexs = root.get("textures");
+    const JVal* jimgs = root.get("images");
+    if (jmats && !jmats->arr.empty()) {
+        out.mats.resize(jmats->arr.size());
+        for (size_t mi = 0; mi < jmats->arr.size(); ++mi) {
+            const JVal& m = jmats->arr[mi];
+            const JVal* pbr = m.get("pbrMetallicRoughness");
+            if (pbr) {
+                if (const JVal* bcf = pbr->get("baseColorFactor"); bcf && bcf->arr.size() >= 3) {
+                    for (int k = 0; k < 3; ++k)
+                        out.mats[mi].base_color[k] = uint8_t(std::clamp(bcf->arr[k].as_float(1.0f), 0.0f, 1.0f) * 255.0f);
+                }
+                if (const JVal* bct = pbr->get("baseColorTexture"); bct && bct->get("index")) {
+                    int ti = bct->get("index")->as_int(-1);
+                    if (jtexs && ti >= 0 && size_t(ti) < jtexs->arr.size()) {
+                        int src = jtexs->arr[size_t(ti)].get("source") ? jtexs->arr[size_t(ti)].get("source")->as_int(-1) : -1;
+                        if (jimgs && src >= 0 && size_t(src) < jimgs->arr.size()) {
+                            int ibv = jimgs->arr[size_t(src)].get("bufferView") ? jimgs->arr[size_t(src)].get("bufferView")->as_int(-1) : -1;
+                            const uint8_t* ip = nullptr;
+                            size_t ilen = 0, istride = 0;
+                            if (get_bv(ibv, ip, ilen, istride) && ilen > 0) {
+                                out.mats[mi].encoded_tex.assign(ip, ip + ilen);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (out.mats.empty()) out.mats.push_back(ImpMaterial{});
+
+    // Helper to append a mesh transformed by a world matrix
+    auto append_mesh = [&](int mesh_idx, const Mat4& world_m) {
+        if (mesh_idx < 0 || size_t(mesh_idx) >= meshes->arr.size()) return;
+        const JVal& mesh = meshes->arr[size_t(mesh_idx)];
+        const JVal* prims = mesh.get("primitives");
+        if (!prims) return;
+        for (const JVal& pr : prims->arr) {
+            int mode = pr.get("mode") ? pr.get("mode")->as_int(4) : 4;
+            if (mode != 4) continue;  // TRIANGLES only
+            const JVal* attrs = pr.get("attributes");
+            if (!attrs || !attrs->get("POSITION")) continue;
+            std::vector<float> pos_f, nrm_f, uv_f;
+            if (!read_accessor_floats(attrs->get("POSITION")->as_int(-1), 3, pos_f)) continue;
+            bool has_nrm = attrs->get("NORMAL") && read_accessor_floats(attrs->get("NORMAL")->as_int(-1), 3, nrm_f);
+            bool has_uv = attrs->get("TEXCOORD_0") && read_accessor_floats(attrs->get("TEXCOORD_0")->as_int(-1), 2, uv_f);
+            size_t vcnt = pos_f.size() / 3;
+            std::vector<uint32_t> idx;
+            if (pr.get("indices")) {
+                if (!read_accessor_indices(pr.get("indices")->as_int(-1), idx)) continue;
+            } else {
+                idx.resize(vcnt);
+                for (size_t i = 0; i < vcnt; ++i) idx[i] = uint32_t(i);
+            }
+            int mat_i = pr.get("material") ? pr.get("material")->as_int(0) : 0;
+            if (mat_i < 0 || size_t(mat_i) >= out.mats.size()) mat_i = 0;
+
+            uint32_t base_v = uint32_t(out.verts.size());
+            out.verts.resize(base_v + vcnt);
+            for (size_t i = 0; i < vcnt; ++i) {
+                Vec3 p{pos_f[i * 3], pos_f[i * 3 + 1], pos_f[i * 3 + 2]};
+                Vec3 n = has_nrm ? Vec3{nrm_f[i * 3], nrm_f[i * 3 + 1], nrm_f[i * 3 + 2]} : Vec3{0, 1, 0};
+                Vec2 uv = has_uv ? Vec2{uv_f[i * 2], uv_f[i * 2 + 1]} : Vec2{0.5f, 0.5f};
+                out.verts[base_v + i] = {XformPt(world_m, p), XformDir(world_m, n), uv, 0};
+            }
+            for (size_t k = 0; k + 2 < idx.size(); k += 3) {
+                uint32_t a = idx[k], b = idx[k + 1], c = idx[k + 2];
+                if (a >= vcnt || b >= vcnt || c >= vcnt || a == b || b == c || a == c) continue;
+                out.tris.push_back({base_v + a, base_v + b, base_v + c, mat_i});
+            }
+        }
+    };
+
+    // Walk scene/nodes hierarchy to apply all node transforms
+    const JVal* nodes = root.get("nodes");
+    if (nodes && !nodes->arr.empty()) {
+        std::vector<bool> has_parent(nodes->arr.size(), false);
+        for (const JVal& nd : nodes->arr) {
+            if (const JVal* ch = nd.get("children")) {
+                for (const JVal& ci : ch->arr) {
+                    int id = ci.as_int(-1);
+                    if (id >= 0 && size_t(id) < has_parent.size()) has_parent[size_t(id)] = true;
+                }
+            }
+        }
+        std::vector<bool> visited(nodes->arr.size(), false);
+        auto walk_node = [&](auto&& self, int ni, const Mat4& parent_m) -> void {
+            if (ni < 0 || size_t(ni) >= nodes->arr.size() || visited[size_t(ni)]) return;
+            visited[size_t(ni)] = true;
+            const JVal& nd = nodes->arr[size_t(ni)];
+            Mat4 local_m{};
+            if (const JVal* jm = nd.get("matrix"); jm && jm->arr.size() == 16) {
+                // glTF matrix is column-major
+                for (int col = 0; col < 4; ++col)
+                    for (int row = 0; row < 4; ++row)
+                        local_m.m[row][col] = jm->arr[size_t(col * 4 + row)].as_float(row == col ? 1.0f : 0.0f);
+            } else {
+                Vec3 t{0, 0, 0}, s{1, 1, 1};
+                float qx = 0, qy = 0, qz = 0, qw = 1;
+                if (const JVal* jt = nd.get("translation"); jt && jt->arr.size() >= 3)
+                    t = {jt->arr[0].as_float(0), jt->arr[1].as_float(0), jt->arr[2].as_float(0)};
+                if (const JVal* js = nd.get("scale"); js && js->arr.size() >= 3)
+                    s = {js->arr[0].as_float(1), js->arr[1].as_float(1), js->arr[2].as_float(1)};
+                if (const JVal* jr = nd.get("rotation"); jr && jr->arr.size() >= 4) {
+                    qx = jr->arr[0].as_float(0); qy = jr->arr[1].as_float(0);
+                    qz = jr->arr[2].as_float(0); qw = jr->arr[3].as_float(1);
+                }
+                local_m = MakeTrsQuat(t, qx, qy, qz, qw, s);
+            }
+            Mat4 wm = Mul(parent_m, local_m);
+            if (const JVal* jm = nd.get("mesh")) append_mesh(jm->as_int(-1), wm);
+            if (const JVal* ch = nd.get("children")) {
+                for (const JVal& ci : ch->arr) self(self, ci.as_int(-1), wm);
+            }
+        };
+        for (size_t i = 0; i < nodes->arr.size(); ++i) {
+            if (!has_parent[i]) walk_node(walk_node, int(i), Mat4{});
+        }
+    } else {
+        for (size_t i = 0; i < meshes->arr.size(); ++i) append_mesh(int(i), Mat4{});
+    }
+
+    if (out.verts.empty() || out.tris.empty()) { err = "GLB contains no valid triangles"; return false; }
+    return true;
+}
+
+// ------------------------------------------------------------ OBJ Loader
+
+bool LoadObj(const std::vector<uint8_t>& raw, ImpModel& out, std::string& err) {
+    std::string text(reinterpret_cast<const char*>(raw.data()), raw.size());
+    std::istringstream ss(text);
+    std::vector<Vec3> pos, nrm;
+    std::vector<Vec2> uvs;
+    std::unordered_map<std::string, int> mat_map;
+    out.mats.push_back(ImpMaterial{});
+    int cur_mat = 0;
+
+    std::string line;
+    while (std::getline(ss, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream ls(line);
+        std::string tok;
+        ls >> tok;
+        if (tok == "v") {
+            Vec3 p;
+            if (ls >> p.x >> p.y >> p.z) pos.push_back(p);
+        } else if (tok == "vn") {
+            Vec3 n;
+            if (ls >> n.x >> n.y >> n.z) nrm.push_back(Normalize(n));
+        } else if (tok == "vt") {
+            Vec2 t;
+            if (ls >> t.x >> t.y) uvs.push_back({t.x, 1.0f - t.y});  // Flip OBJ bottom-left V -> D3D top-left V
+        } else if (tok == "usemtl") {
+            std::string mn;
+            if (ls >> mn) {
+                auto it = mat_map.find(mn);
+                if (it == mat_map.end()) {
+                    cur_mat = int(out.mats.size());
+                    mat_map[mn] = cur_mat;
+                    out.mats.push_back(ImpMaterial{});
+                } else cur_mat = it->second;
+            }
+        } else if (tok == "f") {
+            std::vector<uint32_t> poly;
+            std::string vtok;
+            while (ls >> vtok) {
+                int vi = 0, ti = 0, ni = 0;
+                const char* p = vtok.c_str();
+                vi = int(std::strtol(p, const_cast<char**>(&p), 10));
+                if (*p == '/') {
+                    ++p;
+                    if (*p != '/') ti = int(std::strtol(p, const_cast<char**>(&p), 10));
+                    if (*p == '/') {
+                        ++p;
+                        ni = int(std::strtol(p, const_cast<char**>(&p), 10));
+                    }
+                }
+                int pidx = vi > 0 ? vi - 1 : int(pos.size()) + vi;
+                int tidx = ti > 0 ? ti - 1 : (ti < 0 ? int(uvs.size()) + ti : -1);
+                int nidx = ni > 0 ? ni - 1 : (ni < 0 ? int(nrm.size()) + ni : -1);
+                if (pidx < 0 || size_t(pidx) >= pos.size()) continue;
+                ImpVertex iv{};
+                iv.pos = pos[size_t(pidx)];
+                iv.uv = (tidx >= 0 && size_t(tidx) < uvs.size()) ? uvs[size_t(tidx)] : Vec2{0.5f, 0.5f};
+                iv.nrm = (nidx >= 0 && size_t(nidx) < nrm.size()) ? nrm[size_t(nidx)] : Vec3{0, 0, 0};
+                poly.push_back(uint32_t(out.verts.size()));
+                out.verts.push_back(iv);
+            }
+            for (size_t k = 1; k + 1 < poly.size(); ++k) {
+                out.tris.push_back({poly[0], poly[k], poly[k + 1], cur_mat});
+            }
+        }
+    }
+    if (out.verts.empty() || out.tris.empty()) { err = "OBJ contains no valid geometry"; return false; }
+
+    // Fill missing normals from face normals
+    for (const auto& t : out.tris) {
+        Vec3 fn = Cross(out.verts[t.i1].pos - out.verts[t.i0].pos, out.verts[t.i2].pos - out.verts[t.i0].pos);
+        auto add_if_zero = [&](uint32_t id) {
+            auto& n = out.verts[id].nrm;
+            if (n.x * n.x + n.y * n.y + n.z * n.z < 1e-4f) n = Normalize(fn);
+        };
+        add_if_zero(t.i0); add_if_zero(t.i1); add_if_zero(t.i2);
+    }
+    return true;
+}
+
+// ------------------------------------------------------------ Spatial Grid Auto-Decimation
+
+void DecimateIfTooHeavy(ImpModel& model) {
+    if (model.tris.size() <= kMaxTriangles) return;
+    Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+    for (const auto& v : model.verts) {
+        lo.x = std::min(lo.x, v.pos.x); lo.y = std::min(lo.y, v.pos.y); lo.z = std::min(lo.z, v.pos.z);
+        hi.x = std::max(hi.x, v.pos.x); hi.y = std::max(hi.y, v.pos.y); hi.z = std::max(hi.z, v.pos.z);
+    }
+    float span = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 1e-4f});
+    // Iteratively coarsen grid until triangles fit comfortably inside Xbox 64 MB budget
+    for (float grid_n : {110.0f, 82.0f, 62.0f, 48.0f, 36.0f}) {
+        if (model.tris.size() <= kMaxTriangles) break;
+        float inv_cell = grid_n / span;
+        struct Key {
+            int32_t x, y, z, m;
+            bool operator==(const Key& o) const { return x == o.x && y == o.y && z == o.z && m == o.m; }
+        };
+        struct KeyHash {
+            size_t operator()(const Key& k) const {
+                uint64_t h = uint64_t(uint32_t(k.x)) * 73856093ull ^
+                             uint64_t(uint32_t(k.y)) * 19349663ull ^
+                             uint64_t(uint32_t(k.z)) * 83492791ull ^
+                             uint64_t(uint32_t(k.m)) * 2654435761ull;
+                return size_t(h ^ (h >> 32));
+            }
+        };
+        std::unordered_map<Key, uint32_t, KeyHash> cell_to_v;
+        std::vector<ImpVertex> new_verts;
+        std::vector<uint32_t> counts;
+        std::vector<ImpTri> new_tris;
+        new_tris.reserve(model.tris.size());
+
+        auto map_v = [&](uint32_t old_i, int mat_i) -> uint32_t {
+            const auto& v = model.verts[old_i];
+            Key k{
+                int32_t(std::floor((v.pos.x - lo.x) * inv_cell)),
+                int32_t(std::floor((v.pos.y - lo.y) * inv_cell)),
+                int32_t(std::floor((v.pos.z - lo.z) * inv_cell)),
+                mat_i,
+            };
+            auto [it, inserted] = cell_to_v.emplace(k, uint32_t(new_verts.size()));
+            if (inserted) {
+                new_verts.push_back(v);
+                counts.push_back(1);
+            } else {
+                uint32_t ni = it->second;
+                new_verts[ni].pos = new_verts[ni].pos + v.pos;
+                new_verts[ni].nrm = new_verts[ni].nrm + v.nrm;
+                counts[ni]++;
+            }
+            return it->second;
+        };
+
+        for (const auto& t : model.tris) {
+            uint32_t a = map_v(t.i0, t.mat_idx);
+            uint32_t b = map_v(t.i1, t.mat_idx);
+            uint32_t c = map_v(t.i2, t.mat_idx);
+            if (a != b && b != c && a != c) new_tris.push_back({a, b, c, t.mat_idx});
+        }
+        for (size_t i = 0; i < new_verts.size(); ++i) {
+            float inv = 1.0f / float(counts[i]);
+            new_verts[i].pos = new_verts[i].pos * inv;
+            new_verts[i].nrm = Normalize(new_verts[i].nrm);
+        }
+        if (new_tris.size() >= 200) {
+            model.verts = std::move(new_verts);
+            model.tris = std::move(new_tris);
+        }
+    }
+    if (model.tris.size() > kMaxTriangles) model.tris.resize(kMaxTriangles);
+}
+
+// ------------------------------------------------------------ Fast DXT1 (BC1) Encoder
+
+uint16_t PackRgb565(uint8_t r, uint8_t g, uint8_t b) {
+    return uint16_t(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+void UnpackRgb565(uint16_t c, int& r, int& g, int& b) {
+    r = ((c >> 11) & 31); r = (r << 3) | (r >> 2);
+    g = ((c >> 5) & 63);  g = (g << 2) | (g >> 4);
+    b = (c & 31);         b = (b << 3) | (b >> 2);
+}
+
+void EncodeDxt1(const uint8_t* rgba, int w, int h, std::vector<uint8_t>& out) {
+    int bw = std::max(1, w / 4);
+    int bh = std::max(1, h / 4);
+    out.resize(size_t(bw) * size_t(bh) * 8u);
+    uint8_t* dst = out.data();
+
+    for (int by = 0; by < bh; ++by) {
+        for (int bx = 0; bx < bw; ++bx) {
+            int min_r = 255, min_g = 255, min_b = 255;
+            int max_r = 0, max_g = 0, max_b = 0;
+            uint8_t blk[16][3];
+            for (int y = 0; y < 4; ++y) {
+                int py = std::min(h - 1, by * 4 + y);
+                for (int x = 0; x < 4; ++x) {
+                    int px = std::min(w - 1, bx * 4 + x);
+                    const uint8_t* p = rgba + (size_t(py) * w + px) * 4;
+                    int idx = y * 4 + x;
+                    blk[idx][0] = p[0]; blk[idx][1] = p[1]; blk[idx][2] = p[2];
+                    if (p[0] < min_r) min_r = p[0];
+                    if (p[1] < min_g) min_g = p[1];
+                    if (p[2] < min_b) min_b = p[2];
+                    if (p[0] > max_r) max_r = p[0];
+                    if (p[1] > max_g) max_g = p[1];
+                    if (p[2] > max_b) max_b = p[2];
+                }
+            }
+            // Inset bounding box slightly for cleaner 4-color interpolation
+            int ir = (max_r - min_r) >> 4;
+            int ig = (max_g - min_g) >> 4;
+            int ib = (max_b - min_b) >> 4;
+            min_r = std::min(255, min_r + ir); max_r = std::max(0, max_r - ir);
+            min_g = std::min(255, min_g + ig); max_g = std::max(0, max_g - ig);
+            min_b = std::min(255, min_b + ib); max_b = std::max(0, max_b - ib);
+
+            uint16_t c0 = PackRgb565(uint8_t(max_r), uint8_t(max_g), uint8_t(max_b));
+            uint16_t c1 = PackRgb565(uint8_t(min_r), uint8_t(min_g), uint8_t(min_b));
+            if (c0 < c1) std::swap(c0, c1);
+            if (c0 == c1) {
+                if (c0 < 0xFFFF) c0++;
+                else c1--;
+            }
+
+            int pal[4][3];
+            UnpackRgb565(c0, pal[0][0], pal[0][1], pal[0][2]);
+            UnpackRgb565(c1, pal[1][0], pal[1][1], pal[1][2]);
+            for (int k = 0; k < 3; ++k) {
+                pal[2][k] = (2 * pal[0][k] + pal[1][k] + 1) / 3;
+                pal[3][k] = (pal[0][k] + 2 * pal[1][k] + 1) / 3;
+            }
+
+            uint32_t bits = 0;
+            for (int i = 0; i < 16; ++i) {
+                int best_j = 0, best_d = 1 << 30;
+                for (int j = 0; j < 4; ++j) {
+                    int dr = int(blk[i][0]) - pal[j][0];
+                    int dg = int(blk[i][1]) - pal[j][1];
+                    int db = int(blk[i][2]) - pal[j][2];
+                    int d = dr * dr + dg * dg + db * db;
+                    if (d < best_d) { best_d = d; best_j = j; }
+                }
+                bits |= uint32_t(best_j) << (i * 2);
+            }
+            dst[0] = uint8_t(c0 & 0xFF);
+            dst[1] = uint8_t(c0 >> 8);
+            dst[2] = uint8_t(c1 & 0xFF);
+            dst[3] = uint8_t(c1 >> 8);
+            std::memcpy(dst + 4, &bits, 4);
+            dst += 8;
+        }
+    }
+}
+
+void BuildSolidRgba(const std::array<uint8_t, 4>& c, int dim, std::vector<uint8_t>& rgba) {
+    rgba.resize(size_t(dim) * size_t(dim) * 4u);
+    for (size_t i = 0; i < rgba.size(); i += 4) {
+        rgba[i] = c[0]; rgba[i + 1] = c[1]; rgba[i + 2] = c[2]; rgba[i + 3] = 255;
+    }
+}
+
+// ------------------------------------------------------------ Original .dat Parsing & Reference Point Cloud
+
+struct RefPoint {
+    Vec3 pos;
+    uint32_t jobj_ptr = 0;
+};
+
+struct OrigDatInfo {
+    uint32_t data_sz = 0;
+    uint32_t nreloc = 0;
+    uint32_t nroots = 0;
+    uint32_t root_jobj = 0;
+    uint32_t template_vdesc = 0;
+    uint32_t template_tobj = 0;
+    uint32_t template_mobj_rm = 0x00000014u;
+    std::vector<uint32_t> jobjs_with_dobj;
+    std::unordered_map<uint32_t, Mat4> world_mtx;
+    std::unordered_map<uint32_t, Mat4> inv_world_mtx;
+    std::vector<RefPoint> ref_points;
+    Vec3 bbox_min{1e9f, 1e9f, 1e9f};
+    Vec3 bbox_max{-1e9f, -1e9f, -1e9f};
+};
+
+uint32_t ReadU32(const std::vector<uint8_t>& d, size_t off) {
+    uint32_t v = 0;
+    if (off + 4 <= d.size()) std::memcpy(&v, d.data() + off, 4);
+    return v;
+}
+
+float ReadF32(const std::vector<uint8_t>& d, size_t off) {
+    float v = 0;
+    if (off + 4 <= d.size()) std::memcpy(&v, d.data() + off, 4);
+    return v;
+}
+
+bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::string& err) {
+    if (d.size() < 0x80) { err = "Original .dat too small"; return false; }
+    info.data_sz = ReadU32(d, 4);
+    info.nreloc = ReadU32(d, 8);
+    info.nroots = ReadU32(d, 12);
+    size_t reloc_off = size_t(kHsdBias) + info.data_sz;
+    size_t reloc_end = reloc_off + size_t(info.nreloc) * 4u;
+    if (reloc_end + 8 > d.size()) { err = "Original .dat relocation table truncated"; return false; }
+
+    uint32_t root_off = ReadU32(d, reloc_end);
+    uint32_t models_ptr = ReadU32(d, kHsdBias + root_off);
+    uint32_t arr_ptr = ReadU32(d, kHsdBias + models_ptr);
+    info.root_jobj = ReadU32(d, kHsdBias + arr_ptr);
+    if (!info.root_jobj || kHsdBias + info.root_jobj + 0x40 > reloc_off) {
+        err = "Failed to locate root JObj in original .dat";
+        return false;
+    }
+
+    // 1. Walk JObj hierarchy & compute world + inverse-world matrices
+    std::unordered_set<uint32_t> visited;
+    std::vector<uint32_t> jobj_order;
+    auto walk_j = [&](auto&& self, uint32_t ptr, const Mat4& parent_m) -> void {
+        if (!ptr || visited.count(ptr) || kHsdBias + ptr + 0x40 > reloc_off) return;
+        visited.insert(ptr);
+        uint32_t child = ReadU32(d, kHsdBias + ptr + 0x08);
+        uint32_t nxt   = ReadU32(d, kHsdBias + ptr + 0x0C);
+        uint32_t dobj  = ReadU32(d, kHsdBias + ptr + 0x10);
+        Vec3 rot{ReadF32(d, kHsdBias + ptr + 0x14), ReadF32(d, kHsdBias + ptr + 0x18), ReadF32(d, kHsdBias + ptr + 0x1C)};
+        Vec3 scl{ReadF32(d, kHsdBias + ptr + 0x20), ReadF32(d, kHsdBias + ptr + 0x24), ReadF32(d, kHsdBias + ptr + 0x28)};
+        Vec3 pos{ReadF32(d, kHsdBias + ptr + 0x2C), ReadF32(d, kHsdBias + ptr + 0x30), ReadF32(d, kHsdBias + ptr + 0x34)};
+        Mat4 wm = Mul(parent_m, MakeTrsEuler(pos, rot, scl));
+        info.world_mtx[ptr] = wm;
+        info.inv_world_mtx[ptr] = InvertAffine(wm);
+        if (dobj) info.jobjs_with_dobj.push_back(ptr);
+        jobj_order.push_back(ptr);
+        self(self, child, wm);
+        self(self, nxt, parent_m);
+    };
+    walk_j(walk_j, info.root_jobj, Mat4{});
+
+    // 2. Collect template MObj/TObj/VDesc + build reference point cloud for weight transfer
+    for (uint32_t jptr : info.jobjs_with_dobj) {
+        uint32_t cur_d = ReadU32(d, kHsdBias + jptr + 0x10);
+        std::unordered_set<uint32_t> seen_d;
+        while (cur_d && !seen_d.count(cur_d) && kHsdBias + cur_d + 16 <= reloc_off) {
+            seen_d.insert(cur_d);
+            uint32_t dnext = ReadU32(d, kHsdBias + cur_d + 4);
+            uint32_t mobj  = ReadU32(d, kHsdBias + cur_d + 8);
+            uint32_t pobj  = ReadU32(d, kHsdBias + cur_d + 12);
+
+            uint32_t mrm = 0, tobj = 0, mat = 0, ped = 0;
+            if (mobj && kHsdBias + mobj + 20 <= reloc_off) {
+                mrm  = ReadU32(d, kHsdBias + mobj + 4);
+                tobj = ReadU32(d, kHsdBias + mobj + 8);
+                mat  = ReadU32(d, kHsdBias + mobj + 12);
+                ped  = ReadU32(d, kHsdBias + mobj + 16);
+            }
+
+            uint32_t cur_p = pobj;
+            std::unordered_set<uint32_t> seen_p;
+            while (cur_p && !seen_p.count(cur_p) && kHsdBias + cur_p + 24 <= reloc_off) {
+                seen_p.insert(cur_p);
+                uint32_t pnext  = ReadU32(d, kHsdBias + cur_p + 4);
+                uint32_t vdesc  = ReadU32(d, kHsdBias + cur_p + 8);
+                uint32_t pflags = ReadU32(d, kHsdBias + cur_p + 12);
+                uint32_t disp   = ReadU32(d, kHsdBias + cur_p + 16);
+                uint32_t envp   = ReadU32(d, kHsdBias + cur_p + 20);
+                uint32_t nstrips = pflags >> 16;
+
+                // Parse envelopes
+                std::vector<std::vector<std::pair<uint32_t, float>>> env_table;
+                if (envp && kHsdBias + envp + 4 <= reloc_off) {
+                    for (uint32_t ei = 0; ei < 64; ++ei) {
+                        uint32_t eptr = ReadU32(d, kHsdBias + envp + ei * 4);
+                        if (!eptr || kHsdBias + eptr + 8 > reloc_off) break;
+                        std::vector<std::pair<uint32_t, float>> pairs;
+                        for (uint32_t k = 0; k < 8; ++k) {
+                            uint32_t jp = ReadU32(d, kHsdBias + eptr + k * 8);
+                            float wt = ReadF32(d, kHsdBias + eptr + k * 8 + 4);
+                            if (!jp) break;
+                            pairs.push_back({jp, wt});
+                        }
+                        env_table.push_back(std::move(pairs));
+                    }
+                }
+
+                if (disp && nstrips > 0 && nstrips < 2000) {
+                    struct StripInfo { uint32_t vc, st, pt, vb; };
+                    std::vector<StripInfo> strips;
+                    for (uint32_t si = 0; si < nstrips; ++si) {
+                        size_t so = kHsdBias + disp + si * 0x2Cu;
+                        if (so + 0x2Cu > reloc_off) break;
+                        uint32_t w0 = ReadU32(d, so + 0x20);
+                        uint32_t w1 = ReadU32(d, so + 0x24);
+                        uint32_t vb = ReadU32(d, so + 0x28);
+                        uint32_t vc = w0 >> 16;
+                        uint32_t st = (w0 >> 8) & 0xFFu;
+                        uint32_t pt = w1 & 0xFFFFu;
+                        if (vc >= 3 && st >= 20 && st <= 56 && (pt == 5 || pt == 6)) {
+                            strips.push_back({vc, st, pt, vb});
+                        }
+                    }
+                    if (!strips.empty()) {
+                        if (!info.template_vdesc && strips[0].st == 36 && tobj && mat && ped == 0) {
+                            uint32_t imgd = ReadU32(d, kHsdBias + tobj + 0x4C);
+                            if (imgd && kHsdBias + imgd + 12 <= reloc_off) {
+                                uint32_t fmt = ReadU32(d, kHsdBias + imgd + 8);
+                                if (fmt == 0x0Cu || fmt == 0x0Eu || fmt == 0x0Fu) {
+                                    info.template_vdesc = vdesc;
+                                    info.template_tobj = tobj;
+                                    info.template_mobj_rm = (mrm & ~0x40000000u) | 0x14u;
+                                }
+                            }
+                        }
+                        size_t total_vb = 0;
+                        for (auto& s : strips) total_vb += size_t(s.vc) * s.st;
+                        size_t vb_cur = size_t(strips[0].vb) + 0x40u;
+                        if (vb_cur < 0x40u || vb_cur + total_vb > reloc_off) {
+                            vb_cur = (kHsdBias + disp >= total_vb) ? (kHsdBias + disp - total_vb) : 0;
+                        }
+                        if (vb_cur >= 0x40u && vb_cur + total_vb <= reloc_off) {
+                            for (auto& s : strips) {
+                                for (uint32_t vi = 0; vi < s.vc; ++vi) {
+                                    size_t vo = vb_cur + size_t(vi) * s.st;
+                                    Vec3 p{ReadF32(d, vo), ReadF32(d, vo + 4), ReadF32(d, vo + 8)};
+                                    float bf = ReadF32(d, vo + 12);
+                                    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+                                    int bidx = (std::isfinite(bf) && bf >= 0.0f) ? int(std::lround(bf / 3.0f)) : -1;
+                                    uint32_t owner_jobj = info.root_jobj;
+                                    if (bidx >= 0 && size_t(bidx) < env_table.size() && !env_table[size_t(bidx)].empty()) {
+                                        const auto& pairs = env_table[size_t(bidx)];
+                                        if (pairs.size() == 1) {
+                                            owner_jobj = pairs[0].first;
+                                            auto it = info.world_mtx.find(owner_jobj);
+                                            if (it != info.world_mtx.end()) p = XformPt(it->second, p);
+                                        } else {
+                                            // Multi-bone envelope vertex is already in bind-pose world space; pick strongest bone
+                                            float best_w = -1.0f;
+                                            for (auto& pr : pairs) {
+                                                if (pr.second > best_w && info.world_mtx.count(pr.first)) {
+                                                    best_w = pr.second;
+                                                    owner_jobj = pr.first;
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        owner_jobj = jptr;
+                                        auto it = info.world_mtx.find(owner_jobj);
+                                        if (it != info.world_mtx.end()) p = XformPt(it->second, p);
+                                    }
+                                    info.ref_points.push_back({p, owner_jobj});
+                                    info.bbox_min.x = std::min(info.bbox_min.x, p.x);
+                                    info.bbox_min.y = std::min(info.bbox_min.y, p.y);
+                                    info.bbox_min.z = std::min(info.bbox_min.z, p.z);
+                                    info.bbox_max.x = std::max(info.bbox_max.x, p.x);
+                                    info.bbox_max.y = std::max(info.bbox_max.y, p.y);
+                                    info.bbox_max.z = std::max(info.bbox_max.z, p.z);
+                                }
+                                vb_cur += size_t(s.vc) * s.st;
+                            }
+                        }
+                    }
+                }
+                cur_p = pnext;
+            }
+            cur_d = dnext;
+        }
+    }
+
+    if (!info.template_vdesc || !info.template_tobj || info.ref_points.empty()) {
+        err = "Could not find stride-36 template or reference vertices in original .dat";
+        return false;
+    }
+    return true;
+}
+
+// ------------------------------------------------------------ Auto-Align & Auto-Rig (Weight Transfer)
+
+void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptions& opts, uint32_t& out_bones_used) {
+    // 1. Apply optional Y-rotation first
+    float rad = float(opts.rot_y_deg % 360) * (kPi / 180.0f);
+    float cr = std::cos(rad), sr = std::sin(rad);
+    if (opts.rot_y_deg % 360 != 0) {
+        for (auto& v : model.verts) {
+            float x = v.pos.x * cr + v.pos.z * sr;
+            float z = -v.pos.x * sr + v.pos.z * cr;
+            v.pos.x = x; v.pos.z = z;
+            float nx = v.nrm.x * cr + v.nrm.z * sr;
+            float nz = -v.nrm.x * sr + v.nrm.z * cr;
+            v.nrm.x = nx; v.nrm.z = nz;
+        }
+    }
+
+    // 2. Compute imported bbox and align feet/center/height to original Human fighter
+    Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+    for (const auto& v : model.verts) {
+        lo.x = std::min(lo.x, v.pos.x); lo.y = std::min(lo.y, v.pos.y); lo.z = std::min(lo.z, v.pos.z);
+        hi.x = std::max(hi.x, v.pos.x); hi.y = std::max(hi.y, v.pos.y); hi.z = std::max(hi.z, v.pos.z);
+    }
+    float imp_h = std::max(hi.y - lo.y, 1e-4f);
+    float orig_h = std::max(orig.bbox_max.y - orig.bbox_min.y, 10.0f);
+    float user_s = std::clamp(float(opts.scale_pct) / 100.0f, 0.5f, 1.8f);
+    float scale = (orig_h / imp_h) * user_s;
+
+    float imp_cx = 0.5f * (lo.x + hi.x);
+    float imp_cz = 0.5f * (lo.z + hi.z);
+    float orig_cx = 0.5f * (orig.bbox_min.x + orig.bbox_max.x);
+    float orig_cz = 0.5f * (orig.bbox_min.z + orig.bbox_max.z);
+
+    for (auto& v : model.verts) {
+        v.pos.x = (v.pos.x - imp_cx) * scale + orig_cx;
+        v.pos.y = (v.pos.y - lo.y) * scale + orig.bbox_min.y;
+        v.pos.z = (v.pos.z - imp_cz) * scale + orig_cz;
+    }
+
+    // 3. Build 3D spatial hash over original fighter vertices for fast nearest-vertex bone transfer
+    float cell = std::max(orig_h / 20.0f, 0.5f);
+    float inv_cell = 1.0f / cell;
+    auto cell_key = [](int32_t x, int32_t y, int32_t z) -> int64_t {
+        return (int64_t(x & 0x1FFFFF) << 42) | (int64_t(y & 0x1FFFFF) << 21) | int64_t(z & 0x1FFFFF);
+    };
+    std::unordered_map<int64_t, std::vector<uint32_t>> grid;
+    grid.reserve(orig.ref_points.size() / 4);
+    for (uint32_t i = 0; i < orig.ref_points.size(); ++i) {
+        const Vec3& p = orig.ref_points[i].pos;
+        int32_t gx = int32_t(std::floor(p.x * inv_cell));
+        int32_t gy = int32_t(std::floor(p.y * inv_cell));
+        int32_t gz = int32_t(std::floor(p.z * inv_cell));
+        grid[cell_key(gx, gy, gz)].push_back(i);
+    }
+
+    std::unordered_set<uint32_t> used_bones;
+    for (auto& v : model.verts) {
+        int32_t gx = int32_t(std::floor(v.pos.x * inv_cell));
+        int32_t gy = int32_t(std::floor(v.pos.y * inv_cell));
+        int32_t gz = int32_t(std::floor(v.pos.z * inv_cell));
+        uint32_t best_jobj = orig.root_jobj;
+        float best_d2 = 1e30f;
+
+        for (int rad_c = 1; rad_c <= 3 && best_d2 > 1e20f; ++rad_c) {
+            for (int dz = -rad_c; dz <= rad_c; ++dz)
+                for (int dy = -rad_c; dy <= rad_c; ++dy)
+                    for (int dx = -rad_c; dx <= rad_c; ++dx) {
+                        auto it = grid.find(cell_key(gx + dx, gy + dy, gz + dz));
+                        if (it == grid.end()) continue;
+                        for (uint32_t ri : it->second) {
+                            const auto& rp = orig.ref_points[ri];
+                            float ex = v.pos.x - rp.pos.x;
+                            float ey = v.pos.y - rp.pos.y;
+                            float ez = v.pos.z - rp.pos.z;
+                            float d2 = ex * ex + ey * ey + ez * ez;
+                            if (d2 < best_d2) { best_d2 = d2; best_jobj = rp.jobj_ptr; }
+                        }
+                    }
+        }
+        if (best_d2 > 1e20f) {
+            for (const auto& rp : orig.ref_points) {
+                float ex = v.pos.x - rp.pos.x, ey = v.pos.y - rp.pos.y, ez = v.pos.z - rp.pos.z;
+                float d2 = ex * ex + ey * ey + ez * ez;
+                if (d2 < best_d2) { best_d2 = d2; best_jobj = rp.jobj_ptr; }
+            }
+        }
+        v.bone_jobj = best_jobj;
+        used_bones.insert(best_jobj);
+    }
+    out_bones_used = uint32_t(used_bones.size());
+}
+
+// ------------------------------------------------------------ Append-Replace .dat Builder
+
+struct DatBuilder {
+    std::vector<uint8_t> data;  // Data block only (starts at file offset 0x20!)
+    std::vector<uint32_t> relocs;
+    std::unordered_set<uint32_t> reloc_set;
+
+    uint32_t Align(uint32_t a) {
+        uint32_t rem = uint32_t(data.size()) % a;
+        if (rem) data.resize(data.size() + (a - rem), 0);
+        return uint32_t(data.size());
+    }
+    uint32_t Alloc(size_t n, uint32_t align = 4) {
+        uint32_t off = Align(align);
+        data.resize(data.size() + n, 0);
+        return off;
+    }
+    void PutU32(uint32_t off, uint32_t v) { std::memcpy(data.data() + off, &v, 4); }
+    void PutF32(uint32_t off, float v) { std::memcpy(data.data() + off, &v, 4); }
+    void PutPtr(uint32_t slot_off, uint32_t target_ptr) {
+        PutU32(slot_off, target_ptr);
+        if (target_ptr != 0 || slot_off == 0) {
+            if (reloc_set.insert(slot_off).second) relocs.push_back(slot_off);
+        }
+    }
+    void PutPtrAlways(uint32_t slot_off, uint32_t target_ptr) {
+        PutU32(slot_off, target_ptr);
+        if (reloc_set.insert(slot_off).second) relocs.push_back(slot_off);
+    }
+};
+
+bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& orig,
+                    ImpModel& model, std::vector<uint8_t>& out_dat, std::string& err) {
+    size_t orig_reloc_off = size_t(kHsdBias) + orig.data_sz;
+    size_t orig_reloc_end = orig_reloc_off + size_t(orig.nreloc) * 4u;
+
+    DatBuilder b;
+    b.data.assign(orig_raw.begin() + kHsdBias, orig_raw.begin() + orig_reloc_off);
+    b.relocs.resize(orig.nreloc);
+    std::memcpy(b.relocs.data(), orig_raw.data() + orig_reloc_off, size_t(orig.nreloc) * 4u);
+    b.reloc_set.reserve(b.relocs.size() * 2);
+    for (uint32_t r : b.relocs) b.reloc_set.insert(r);
+
+    // Group triangles by material
+    std::map<int, std::vector<ImpTri>> mat_tris;
+    for (const auto& t : model.tris) mat_tris[t.mat_idx].push_back(t);
+
+    // Choose texture resolution budget so total .dat stays light for Xbox 64 MB RAM
+    int active_mats = int(mat_tris.size());
+    int tex_dim = (active_mats <= 2) ? 512 : (active_mats <= 6 ? 256 : 128);
+
+    std::vector<uint32_t> dobj_ptrs;
+    for (auto& [mi, tlist] : mat_tris) {
+        if (tlist.empty()) continue;
+        ImpMaterial& mat = model.mats[size_t(std::clamp(mi, 0, int(model.mats.size()) - 1))];
+
+        // 1. Decode embedded texture or build solid color, then encode DXT1
+        std::vector<uint8_t> rgba;
+        int tw = tex_dim, th = tex_dim;
+        bool decoded = false;
+        if (!mat.encoded_tex.empty()) {
+            decoded = br::jni::DecodeImageRgba(mat.encoded_tex.data(), mat.encoded_tex.size(), tex_dim, rgba);
+        }
+        if (!decoded) {
+            tw = th = 64;
+            BuildSolidRgba(mat.base_color, 64, rgba);
+        }
+        EncodeDxt1(rgba.data(), tw, th, mat.dxt1);
+
+        // 2. Append DXT1 texture (with 32-byte zero D3DTexture placeholder header!)
+        uint32_t tex_data_ptr = b.Alloc(0x20u + mat.dxt1.size(), 32);
+        std::memcpy(b.data.data() + tex_data_ptr + 0x20u, mat.dxt1.data(), mat.dxt1.size());
+
+        // 3. Append ImageDesc (0x18 bytes)
+        uint32_t img_desc_ptr = b.Alloc(0x18u, 4);
+        b.PutPtrAlways(img_desc_ptr + 0x00u, tex_data_ptr);
+        b.PutU32(img_desc_ptr + 0x04u, (uint32_t(th) << 16) | uint32_t(tw));
+        b.PutU32(img_desc_ptr + 0x08u, 0x0Cu);  // D3DFMT_DXT1
+
+        // 4. Clone template TObj (0x5C bytes) & point +0x4C to our ImageDesc
+        uint32_t tobj_ptr = b.Alloc(0x5Cu, 4);
+        std::memcpy(b.data.data() + tobj_ptr, orig_raw.data() + kHsdBias + orig.template_tobj, 0x5Cu);
+        b.PutPtrAlways(tobj_ptr + 0x4Cu, img_desc_ptr);
+
+        // 5. Append clean neutral white Material (0x14 bytes)
+        uint32_t mat_ptr = b.Alloc(0x14u, 4);
+        b.PutU32(mat_ptr + 0x00u, 0xFF808080u);  // ambient
+        b.PutU32(mat_ptr + 0x04u, 0xFFFFFFFFu);  // diffuse
+        b.PutU32(mat_ptr + 0x08u, 0xFF404040u);  // specular
+        b.PutF32(mat_ptr + 0x0Cu, 1.0f);         // alpha
+        b.PutF32(mat_ptr + 0x10u, 32.0f);        // shininess
+
+        // 6. Append MObj (0x14 bytes)
+        uint32_t mobj_ptr = b.Alloc(0x14u, 4);
+        b.PutU32(mobj_ptr + 0x00u, 0u);
+        b.PutU32(mobj_ptr + 0x04u, orig.template_mobj_rm);
+        b.PutPtrAlways(mobj_ptr + 0x08u, tobj_ptr);
+        b.PutPtrAlways(mobj_ptr + 0x0Cu, mat_ptr);
+        b.PutU32(mobj_ptr + 0x10u, 0u);
+
+        // 7. Sort triangles by primary bone for tight 10-bone PObj bucket packing
+        std::sort(tlist.begin(), tlist.end(), [&](const ImpTri& a, const ImpTri& b_t) {
+            return model.verts[a.i0].bone_jobj < model.verts[b_t.i0].bone_jobj;
+        });
+
+        struct PobjBucket {
+            std::vector<uint32_t> bones;
+            std::unordered_map<uint32_t, uint32_t> bone_slot;
+            std::vector<ImpTri> tris;
+        };
+        std::vector<PobjBucket> buckets;
+        for (const auto& t : tlist) {
+            uint32_t b0 = model.verts[t.i0].bone_jobj;
+            uint32_t b1 = model.verts[t.i1].bone_jobj;
+            uint32_t b2 = model.verts[t.i2].bone_jobj;
+            auto fits = [&](const PobjBucket& bk) {
+                uint32_t add = 0;
+                if (!bk.bone_slot.count(b0)) add++;
+                if (b1 != b0 && !bk.bone_slot.count(b1)) add++;
+                if (b2 != b0 && b2 != b1 && !bk.bone_slot.count(b2)) add++;
+                return bk.bones.size() + add <= kMaxBonesPerPobj && bk.tris.size() < 4000;
+            };
+            if (buckets.empty() || !fits(buckets.back())) buckets.emplace_back();
+            auto& bk = buckets.back();
+            for (uint32_t jb : {b0, b1, b2}) {
+                if (!bk.bone_slot.count(jb)) {
+                    uint32_t slot = uint32_t(bk.bones.size());
+                    bk.bone_slot[jb] = slot;
+                    bk.bones.push_back(jb);
+                }
+            }
+            bk.tris.push_back(t);
+        }
+
+        // Emit PObjs for this material
+        std::vector<uint32_t> pobj_ptrs;
+        for (const auto& bk : buckets) {
+            // 7a. Envelopes: one single-bone envelope [{jobj, 1.0f}, {0, 0}] per bone in bucket
+            std::vector<uint32_t> env_entries;
+            for (uint32_t jb : bk.bones) {
+                uint32_t ep = b.Alloc(16u, 4);
+                b.PutPtrAlways(ep + 0u, jb);
+                b.PutF32(ep + 4u, 1.0f);
+                b.PutU32(ep + 8u, 0u);
+                b.PutF32(ep + 12u, 0.0f);
+                env_entries.push_back(ep);
+            }
+            uint32_t env_arr_ptr = b.Alloc((env_entries.size() + 1) * 4u, 4);
+            for (size_t i = 0; i < env_entries.size(); ++i) {
+                b.PutPtrAlways(env_arr_ptr + uint32_t(i * 4), env_entries[i]);
+            }
+            b.PutU32(env_arr_ptr + uint32_t(env_entries.size() * 4), 0u);
+
+            // 7b. Vertex buffer (32-byte zero header + total_tris * 3 * 36 bytes)
+            uint32_t total_verts = uint32_t(bk.tris.size()) * 3u;
+            uint32_t vb_ptr = b.Alloc(0x20u + size_t(total_verts) * 36u, 16);
+            uint32_t vcur = vb_ptr + 0x20u;
+            for (const auto& t : bk.tris) {
+                for (uint32_t vi : {t.i0, t.i1, t.i2}) {
+                    const auto& v = model.verts[vi];
+                    uint32_t slot = bk.bone_slot.at(v.bone_jobj);
+                    auto inv_it = orig.inv_world_mtx.find(v.bone_jobj);
+                    Vec3 lp = (inv_it != orig.inv_world_mtx.end()) ? XformPt(inv_it->second, v.pos) : v.pos;
+                    Vec3 ln = (inv_it != orig.inv_world_mtx.end()) ? XformDir(inv_it->second, v.nrm) : v.nrm;
+                    float vbuf[9] = {lp.x, lp.y, lp.z, float(slot * 3u), ln.x, ln.y, ln.z, v.uv.x, v.uv.y};
+                    std::memcpy(b.data.data() + vcur, vbuf, 36u);
+                    vcur += 36u;
+                }
+            }
+
+            // 7c. Strip descriptors right after VB: nstrips x 0x2C bytes, D3DPT_TRIANGLELIST (5)
+            uint32_t nstrips = (uint32_t(bk.tris.size()) + kMaxTrisPerStrip - 1u) / kMaxTrisPerStrip;
+            uint32_t disp_ptr = b.Alloc(size_t(nstrips) * 0x2Cu, 4);
+            for (uint32_t si = 0; si < nstrips; ++si) {
+                uint32_t t_start = si * kMaxTrisPerStrip;
+                uint32_t t_cnt = std::min(kMaxTrisPerStrip, uint32_t(bk.tris.size()) - t_start);
+                uint32_t v_cnt = t_cnt * 3u;
+                uint32_t so = disp_ptr + si * 0x2Cu;
+                b.PutU32(so + 0x20u, (v_cnt << 16) | (36u << 8));
+                b.PutU32(so + 0x24u, (t_cnt << 16) | 5u);  // 5 = D3DPT_TRIANGLELIST
+                b.PutPtrAlways(so + 0x28u, vb_ptr);
+            }
+
+            // 7d. PObj (0x18 bytes)
+            uint32_t pobj_ptr = b.Alloc(0x18u, 4);
+            b.PutU32(pobj_ptr + 0x00u, 0u);
+            b.PutU32(pobj_ptr + 0x04u, 0u);  // linked below
+            b.PutPtrAlways(pobj_ptr + 0x08u, orig.template_vdesc);
+            b.PutU32(pobj_ptr + 0x0Cu, (nstrips << 16) | 0xA002u);
+            b.PutPtrAlways(pobj_ptr + 0x10u, disp_ptr);
+            b.PutPtrAlways(pobj_ptr + 0x14u, env_arr_ptr);
+            pobj_ptrs.push_back(pobj_ptr);
+        }
+        for (size_t i = 0; i + 1 < pobj_ptrs.size(); ++i) {
+            b.PutPtrAlways(pobj_ptrs[i] + 0x04u, pobj_ptrs[i + 1]);
+        }
+
+        // 8. Append DObj (0x10 bytes)
+        uint32_t dobj_ptr = b.Alloc(0x10u, 4);
+        b.PutU32(dobj_ptr + 0x00u, 0u);
+        b.PutU32(dobj_ptr + 0x04u, 0u);  // linked below
+        b.PutPtrAlways(dobj_ptr + 0x08u, mobj_ptr);
+        b.PutPtrAlways(dobj_ptr + 0x0Cu, pobj_ptrs[0]);
+        dobj_ptrs.push_back(dobj_ptr);
+    }
+
+    if (dobj_ptrs.empty()) { err = "No drawable meshes generated"; return false; }
+    for (size_t i = 0; i + 1 < dobj_ptrs.size(); ++i) {
+        b.PutPtrAlways(dobj_ptrs[i] + 0x04u, dobj_ptrs[i + 1]);
+    }
+
+    // Clear original DObjs on all other JObjs (and remove their reloc slots so 0 is never relocated!),
+    // and hook root_jobj->dobj to our custom DObj chain!
+    for (uint32_t jptr : orig.jobjs_with_dobj) {
+        if (jptr != orig.root_jobj) {
+            uint32_t slot = jptr + 0x10u;
+            b.PutU32(slot, 0u);
+            if (b.reloc_set.erase(slot)) {
+                b.relocs.erase(std::remove(b.relocs.begin(), b.relocs.end(), slot), b.relocs.end());
+            }
+        }
+    }
+    b.PutPtrAlways(orig.root_jobj + 0x10u, dobj_ptrs[0]);
+    std::sort(b.relocs.begin(), b.relocs.end());
+
+    // Assemble final HSD .dat file: [0x20 header] + [data] + [relocs] + [original footer]
+    b.Align(4);
+    uint32_t new_data_sz = uint32_t(b.data.size());
+    uint32_t new_nreloc = uint32_t(b.relocs.size());
+    size_t footer_sz = orig_raw.size() - orig_reloc_end;
+    uint32_t new_file_sz = uint32_t(kHsdBias + new_data_sz + size_t(new_nreloc) * 4u + footer_sz);
+
+    out_dat.resize(new_file_sz, 0);
+    std::memcpy(out_dat.data(), orig_raw.data(), kHsdBias);
+    std::memcpy(out_dat.data() + 0, &new_file_sz, 4);
+    std::memcpy(out_dat.data() + 4, &new_data_sz, 4);
+    std::memcpy(out_dat.data() + 8, &new_nreloc, 4);
+    std::memcpy(out_dat.data() + kHsdBias, b.data.data(), b.data.size());
+    std::memcpy(out_dat.data() + kHsdBias + new_data_sz, b.relocs.data(), size_t(new_nreloc) * 4u);
+    std::memcpy(out_dat.data() + kHsdBias + new_data_sz + size_t(new_nreloc) * 4u,
+                orig_raw.data() + orig_reloc_end, footer_sz);
+    return true;
+}
+
+bool LoadOriginalFromIso(const std::string& rel_path, std::vector<uint8_t>& out, std::string& err) {
+    if (const kernel::Disc* disc = kernel::MountedDisc()) {
+        if (disc->Load(rel_path, out)) return true;
+        err = "File not found in mounted ISO: " + rel_path;
+        return false;
+    }
+    // Fallback: open active ISO directly if game hasn't mounted yet
+    std::string iso = br::storage::ActiveIsoPath();
+    if (iso.empty()) {
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(br::storage::Paths().project_dir, ec)) {
+            if (!e.is_regular_file(ec)) continue;
+            std::string ext = e.path().extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            if (ext == ".iso" || ext == ".xiso") { iso = e.path().string(); break; }
+        }
+    }
+    if (iso.empty()) { err = "Bloody Roar ISO not mounted/found"; return false; }
+    kernel::Disc tmp;
+    if (!tmp.Open(iso, err)) return false;
+    if (!tmp.Load(rel_path, out)) { err = "File not found in ISO: " + rel_path; return false; }
+    return true;
+}
+
+bool ReadHostFile(const std::string& path, std::vector<uint8_t>& out, std::string& err) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) { err = "Cannot open model file: " + path; return false; }
+    std::streamsize sz = f.tellg();
+    if (sz <= 0 || sz > 128 * 1024 * 1024) { err = "Model file empty or larger than 128 MB"; return false; }
+    f.seekg(0);
+    out.resize(size_t(sz));
+    if (!f.read(reinterpret_cast<char*>(out.data()), sz)) { err = "Failed reading model file"; return false; }
+    return true;
+}
+
+}  // namespace
+
+ImportResult ImportHumanModel(const std::string& model_path, const ImportOptions& opts) {
+    ImportResult res;
+    if (opts.char_code.size() != 3) {
+        res.message = "Invalid character code";
+        return res;
+    }
+    std::vector<uint8_t> raw_model;
+    if (!ReadHostFile(model_path, raw_model, res.message)) return res;
+
+    ImpModel model;
+    bool is_glb = raw_model.size() >= 4 && std::memcmp(raw_model.data(), "glTF", 4) == 0;
+    bool parsed = is_glb ? LoadGlb(raw_model, model, res.message) : LoadObj(raw_model, model, res.message);
+    if (!parsed) return res;
+
+    DecimateIfTooHeavy(model);
+
+    std::vector<std::string> targets;
+    if (opts.costume_slot == 0) targets = {"0000.dat"};
+    else if (opts.costume_slot == 1) targets = {"0100.dat"};
+    else targets = {"0000.dat", "0100.dat"};
+
+    uint32_t bones_used = 0;
+    for (const auto& fname : targets) {
+        std::string iso_rel = "chr\\" + opts.char_code + "\\" + fname;
+        std::vector<uint8_t> orig_raw;
+        if (!LoadOriginalFromIso(iso_rel, orig_raw, res.message)) return res;
+
+        OrigDatInfo orig;
+        if (!ParseOriginalDat(orig_raw, orig, res.message)) return res;
+
+        ImpModel working = model;
+        AutoScaleAndRig(working, orig, opts, bones_used);
+
+        std::vector<uint8_t> mod_dat;
+        if (!BuildModdedDat(orig_raw, orig, working, mod_dat, res.message)) return res;
+
+        fs::path out_dir = br::storage::Paths().mods_dir / "chr" / opts.char_code;
+        std::error_code ec;
+        fs::create_directories(out_dir, ec);
+        fs::path out_file = out_dir / fname;
+        std::ofstream out(out_file, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            res.message = "Failed writing mod file: " + out_file.string();
+            return res;
+        }
+        out.write(reinterpret_cast<const char*>(mod_dat.data()), std::streamsize(mod_dat.size()));
+        if (!out) {
+            res.message = "Write error saving: " + out_file.string();
+            return res;
+        }
+        LOGI("modloader: installed human 3D mod %s (%zu bytes, %zu tris, %u bones)",
+             out_file.string().c_str(), mod_dat.size(), working.tris.size(), bones_used);
+    }
+
+    res.ok = true;
+    res.vertices = uint32_t(model.verts.size());
+    res.triangles = uint32_t(model.tris.size());
+    res.materials = uint32_t(model.mats.size());
+    res.bones_used = bones_used;
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "OK! %u tris, %u bones -> restart match to apply",
+                  res.triangles, res.bones_used);
+    res.message = buf;
+    return res;
+}
+
+bool ResetHumanModel(const std::string& char_code, int costume_slot) {
+    fs::path dir = br::storage::Paths().mods_dir / "chr" / char_code;
+    std::error_code ec;
+    bool removed = false;
+    if (costume_slot == 0 || costume_slot == 2) removed |= fs::remove(dir / "0000.dat", ec);
+    if (costume_slot == 1 || costume_slot == 2) removed |= fs::remove(dir / "0100.dat", ec);
+    return removed;
+}
+
+bool ResetAllHumanModels() {
+    fs::path dir = br::storage::Paths().mods_dir / "chr";
+    std::error_code ec;
+    return fs::remove_all(dir, ec) > 0;
+}
+
+bool HasHumanMod(const std::string& char_code, int costume_slot) {
+    fs::path dir = br::storage::Paths().mods_dir / "chr" / char_code;
+    std::error_code ec;
+    if (costume_slot == 0) return fs::is_regular_file(dir / "0000.dat", ec);
+    if (costume_slot == 1) return fs::is_regular_file(dir / "0100.dat", ec);
+    return fs::is_regular_file(dir / "0000.dat", ec) || fs::is_regular_file(dir / "0100.dat", ec);
+}
+
+}  // namespace br::mods

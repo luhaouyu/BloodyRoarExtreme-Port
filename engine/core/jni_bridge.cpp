@@ -4,10 +4,13 @@
 #include <SDL3/SDL.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "core/cheats.h"
 #include "core/config.h"
@@ -15,6 +18,7 @@
 #include "core/logger.h"
 #include "core/storage.h"
 #include "input/pad_hub.h"
+#include "mods/model_importer.h"
 
 namespace br::jni {
 
@@ -24,6 +28,7 @@ JavaVM* g_vm = nullptr;
 jclass g_bridge_cls = nullptr;
 jmethodID g_mid_menu_nav = nullptr;
 jmethodID g_mid_rumble = nullptr;
+jmethodID g_mid_decode_image = nullptr;
 std::mutex g_jni_mutex;
 
 JNIEnv* GetEnv(bool& detach) {
@@ -60,6 +65,49 @@ void NotifyRumble(int left, int right) {
     }
 }
 
+bool DecodeImageRgba(const uint8_t* encoded, size_t len, int target_dim, std::vector<uint8_t>& out_rgba) {
+    if (!encoded || len == 0 || target_dim <= 0) return false;
+    jclass cls = nullptr;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_jni_mutex);
+        cls = g_bridge_cls;
+        mid = g_mid_decode_image;
+    }
+    if (!cls || !mid) return false;
+    bool detach = false;
+    JNIEnv* env = GetEnv(detach);
+    if (!env) return false;
+
+    jbyteArray j_in = env->NewByteArray(jsize(len));
+    if (!j_in) {
+        if (detach) g_vm->DetachCurrentThread();
+        return false;
+    }
+    env->SetByteArrayRegion(j_in, 0, jsize(len), reinterpret_cast<const jbyte*>(encoded));
+    jbyteArray j_out = reinterpret_cast<jbyteArray>(
+        env->CallStaticObjectMethod(cls, mid, j_in, jint(target_dim)));
+    env->DeleteLocalRef(j_in);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        if (j_out) env->DeleteLocalRef(j_out);
+        if (detach) g_vm->DetachCurrentThread();
+        return false;
+    }
+    bool ok = false;
+    if (j_out) {
+        jsize olen = env->GetArrayLength(j_out);
+        if (olen == target_dim * target_dim * 4) {
+            out_rgba.resize(size_t(olen));
+            env->GetByteArrayRegion(j_out, 0, olen, reinterpret_cast<jbyte*>(out_rgba.data()));
+            ok = true;
+        }
+        env->DeleteLocalRef(j_out);
+    }
+    if (detach) g_vm->DetachCurrentThread();
+    return ok;
+}
+
 static std::string FromJString(JNIEnv* env, jstring js) {
     if (!js) return {};
     const char* c = env->GetStringUTFChars(js, nullptr);
@@ -83,6 +131,7 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeInitBridge(
             g_bridge_cls = reinterpret_cast<jclass>(env->NewGlobalRef(cls));
             g_mid_menu_nav = env->GetStaticMethodID(g_bridge_cls, "onNativeMenuNav", "(I)V");
             g_mid_rumble = env->GetStaticMethodID(g_bridge_cls, "onNativeRumble", "(II)V");
+            g_mid_decode_image = env->GetStaticMethodID(g_bridge_cls, "decodeImageToRgba", "([BI)[B");
         }
     }
     std::string proj = FromJString(env, jProjectDir);
@@ -181,10 +230,37 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeClearLogs(JNIE
     LOGI("jni: logs cleared by user");
 }
 
+JNIEXPORT jstring JNICALL Java_com_brextreme_port_NativeEngine_nativeImportHumanModel(
+    JNIEnv* env, jclass, jstring jModelPath, jstring jCharCode, jint costumeSlot, jint rotYDeg, jint scalePct) {
+    br::mods::ImportOptions opts;
+    opts.char_code = FromJString(env, jCharCode);
+    opts.costume_slot = int(costumeSlot);
+    opts.rot_y_deg = int(rotYDeg);
+    opts.scale_pct = int(scalePct);
+    auto r = br::mods::ImportHumanModel(FromJString(env, jModelPath), opts);
+    std::string out = (r.ok ? "OK|" : "ERR|") + r.message;
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jboolean JNICALL Java_com_brextreme_port_NativeEngine_nativeResetHumanModel(
+    JNIEnv* env, jclass, jstring jCharCode, jint costumeSlot) {
+    return br::mods::ResetHumanModel(FromJString(env, jCharCode), int(costumeSlot)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_brextreme_port_NativeEngine_nativeResetAllHumanModels(JNIEnv*, jclass) {
+    return br::mods::ResetAllHumanModels() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_brextreme_port_NativeEngine_nativeHasHumanMod(
+    JNIEnv* env, jclass, jstring jCharCode, jint costumeSlot) {
+    return br::mods::HasHumanMod(FromJString(env, jCharCode), int(costumeSlot)) ? JNI_TRUE : JNI_FALSE;
+}
+
 }  // extern "C"
 #else
 void NotifyMenuNav(int) {}
 void NotifyRumble(int, int) {}
+bool DecodeImageRgba(const uint8_t*, size_t, int, std::vector<uint8_t>&) { return false; }
 #endif
 
 }  // namespace br::jni

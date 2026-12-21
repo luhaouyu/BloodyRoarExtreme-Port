@@ -1,5 +1,8 @@
 package com.brextreme.port;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+
 /**
  * Unified JNI gateway between the Android Liquid Glass frontend and libbrextreme.so.
  */
@@ -47,6 +50,36 @@ public final class NativeEngine {
         if (l != null) l.onRumble(left, right);
     }
 
+    /** Invoked by native model_importer.cpp to decode PNG/JPEG/WEBP textures from .glb into RGBA8. */
+    public static byte[] decodeImageToRgba(byte[] encoded, int targetDim) {
+        if (encoded == null || encoded.length == 0 || targetDim <= 0) return null;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            Bitmap bmp = BitmapFactory.decodeByteArray(encoded, 0, encoded.length, opts);
+            if (bmp == null) return null;
+            Bitmap scaled = (bmp.getWidth() == targetDim && bmp.getHeight() == targetDim)
+                    ? bmp : Bitmap.createScaledBitmap(bmp, targetDim, targetDim, true);
+            if (scaled != bmp) bmp.recycle();
+            int n = targetDim * targetDim;
+            int[] px = new int[n];
+            scaled.getPixels(px, 0, targetDim, 0, 0, targetDim, targetDim);
+            scaled.recycle();
+            byte[] rgba = new byte[n * 4];
+            for (int i = 0; i < n; i++) {
+                int c = px[i];
+                int o = i * 4;
+                rgba[o]     = (byte) ((c >> 16) & 0xFF);
+                rgba[o + 1] = (byte) ((c >> 8) & 0xFF);
+                rgba[o + 2] = (byte) (c & 0xFF);
+                rgba[o + 3] = (byte) ((c >> 24) & 0xFF);
+            }
+            return rgba;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static native void nativeInitBridge(String projectDir, String internalDir, String customIsoPath);
 
     public static native void nativeSetIsoPath(String customIsoPath);
@@ -71,4 +104,13 @@ public final class NativeEngine {
     public static native String nativeReadLogTail(int maxLines);
 
     public static native void nativeClearLogs();
+
+    public static native String nativeImportHumanModel(
+            String modelPath, String charCode, int costumeSlot, int rotYDeg, int scalePct);
+
+    public static native boolean nativeResetHumanModel(String charCode, int costumeSlot);
+
+    public static native boolean nativeResetAllHumanModels();
+
+    public static native boolean nativeHasHumanMod(String charCode, int costumeSlot);
 }

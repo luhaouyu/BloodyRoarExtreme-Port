@@ -68,6 +68,7 @@ set(ENGINE_SOURCES
     ${REPO}/engine/audio/sdl_audio.cpp
     ${REPO}/engine/input/pad_hub.cpp
     ${REPO}/engine/input/game_hooks.cpp
+    ${REPO}/engine/mods/model_importer.cpp
     ${REPO}/engine/entry/main.cpp
 )
 
