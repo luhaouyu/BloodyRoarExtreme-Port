@@ -272,8 +272,22 @@ Target Resolve(const std::string& xbox_path, uint32_t root_handle) {
     // no Xbox name holds ':', and fs::path would take "D:" as a host drive
     for (auto& part : parts)
         if (part.find(':') != std::string::npos) return {};
-    if (best->first == kCdRom)
+    if (best->first == kCdRom) {
+        // Mod loader: check <game_dir>/mods/<relative_path> before reading from the mounted ISO (D:\).
+        // Lets users drop modded .dat/.txg/.fpk/.mot/.xwb files without repacking the ISO.
+        if (!parts.empty()) {
+            fs::path mods_root = best->second / "mods";
+            std::error_code ec;
+            if (fs::is_directory(mods_root, ec)) {
+                fs::path mod_file = MatchCase(mods_root, parts);
+                if (fs::is_regular_file(mod_file, ec)) {
+                    LOG_FIRST(200, "modloader: override %s -> %s", xbox_path.c_str(), mod_file.string().c_str());
+                    return {mod_file.string()};
+                }
+            }
+        }
         if (const Disc* disc = MountedDisc()) return {{}, true, disc->Find(parts)};
+    }
     return {MatchCase(best->second, parts).string()};
 }
 

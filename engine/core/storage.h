@@ -13,6 +13,7 @@ struct ResolvedPaths {
     std::filesystem::path internal_dir;    // app files dir fallback
     std::filesystem::path hdd_dir;         // <project_dir>/hdd
     std::filesystem::path config_dir;      // <project_dir>/config
+    std::filesystem::path mods_dir;        // <project_dir>/mods (loose-file override for D:\)
     std::filesystem::path shader_cache;    // <internal_dir>/shader_cache
     std::string custom_iso_path;           // optional SAF /proc/self/fd/N or explicit ISO path
 };

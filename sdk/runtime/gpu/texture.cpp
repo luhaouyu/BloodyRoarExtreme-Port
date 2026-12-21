@@ -351,31 +351,55 @@ void DecodeLevel(const TextureDesc& d, uint32_t level, uint32_t face, const uint
     out.resize(size_t(row_pitch) * h * z);
     uint32_t bpp = f.bits / 8;
     if (d.format == 0x24 || d.format == 0x25) {
-        // packed 4:2:2, two pixels share chroma
-        bool yuy2 = d.format == 0x24;
-        for (uint32_t y = 0; y < h; y++)
-            for (uint32_t x = 0; x + 1 < w + 1; x += 2) {
-                const uint8_t* p = src + y * d.pitch + x * 2;
-                int y0 = yuy2 ? p[0] : p[1], u = yuy2 ? p[1] : p[0], y1 = yuy2 ? p[2] : p[3], v = yuy2 ? p[3] : p[2];
-                for (int k = 0; k < 2 && x + uint32_t(k) < w; k++) {
-                    int c = (k ? y1 : y0) - 16, dd = u - 128, e = v - 128;  // BT.601 studio range
-                    uint8_t* o = &out[(y * w + x + uint32_t(k)) * 4];
-                    o[2] = Clamp255((298 * c + 409 * e + 128) >> 8);
-                    o[1] = Clamp255((298 * c - 100 * dd - 208 * e + 128) >> 8);
-                    o[0] = Clamp255((298 * c + 516 * dd + 128) >> 8);
-                    o[3] = 255;
+        // packed 4:2:2, two pixels share chroma (unrolled pair loop to halve multiplies on mobile CPUs)
+        const bool yuy2 = d.format == 0x24;
+        for (uint32_t y = 0; y < h; y++) {
+            const uint8_t* row = src + size_t(y) * d.pitch;
+            uint8_t* orow = &out[size_t(y) * w * 4];
+            for (uint32_t x = 0; x < w; x += 2) {
+                const uint8_t* p = row + size_t(x) * 2;
+                const int y0 = yuy2 ? p[0] : p[1];
+                const int u  = yuy2 ? p[1] : p[0];
+                const int y1 = yuy2 ? p[2] : p[3];
+                const int v  = yuy2 ? p[3] : p[2];
+                const int dd = u - 128;
+                const int e  = v - 128;
+                const int r_off = 409 * e + 128;
+                const int g_off = -100 * dd - 208 * e + 128;
+                const int b_off = 516 * dd + 128;
+                const int c0 = 298 * (y0 - 16);
+                uint8_t* o0 = orow + size_t(x) * 4;
+                o0[0] = Clamp255((c0 + b_off) >> 8);
+                o0[1] = Clamp255((c0 + g_off) >> 8);
+                o0[2] = Clamp255((c0 + r_off) >> 8);
+                o0[3] = 255;
+                if (x + 1 < w) {
+                    const int c1 = 298 * (y1 - 16);
+                    o0[4] = Clamp255((c1 + b_off) >> 8);
+                    o0[5] = Clamp255((c1 + g_off) >> 8);
+                    o0[6] = Clamp255((c1 + r_off) >> 8);
+                    o0[7] = 255;
                 }
             }
+        }
         return;
     }
     if (d.linear) {
+        if (d.format == 0x12) {
+            for (uint32_t y = 0; y < h; y++)
+                std::memcpy(&out[size_t(y) * w * 4], src + size_t(y) * d.pitch, size_t(w) * 4);
+            return;
+        }
         for (uint32_t y = 0; y < h; y++)
             for (uint32_t x = 0; x < w; x++) Texel(d.format, src + y * d.pitch + x * bpp, &out[(y * w + x) * 4]);
         return;
     }
     uint32_t mx, my, mz;
     SwizzleMasks(w, h, z, mx, my, mz);
-    std::vector<uint32_t> xo(w), yo(h), zo(z);
+    thread_local std::vector<uint32_t> xo, yo, zo;
+    xo.resize(w);
+    yo.resize(h);
+    zo.resize(z);
     for (uint32_t x = 0; x < w; x++) xo[x] = Deposit(x, mx);
     for (uint32_t y = 0; y < h; y++) yo[y] = Deposit(y, my);
     for (uint32_t k = 0; k < z; k++) zo[k] = Deposit(k, mz);

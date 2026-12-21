@@ -91,7 +91,7 @@ public final class IwakButtonAtlas {
         float hw = bw * scale * 0.5f;
         float hh = bh * scale * 0.5f;
         dst.set(cx - hw, cy - hh, cx + hw, cy + hh);
-        bmpPaint.setAlpha(Math.max(40, Math.min(255, Math.round(255f * opacity))));
+        bmpPaint.setAlpha(Math.max(18, Math.min(255, Math.round(255f * opacity))));
         bmpPaint.setColorFilter(pressed ? pressedFilter : null);
         c.drawBitmap(bmp, null, dst, bmpPaint);
         bmpPaint.setColorFilter(null);

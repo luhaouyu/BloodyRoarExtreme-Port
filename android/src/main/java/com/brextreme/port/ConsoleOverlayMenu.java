@@ -35,11 +35,10 @@ public class ConsoleOverlayMenu extends FrameLayout {
     public static final int TAB_PERFORMANCE = 0;
     public static final int TAB_CONTROLS = 1;
     public static final int TAB_AUDIO = 2;
-    public static final int TAB_CHEATS = 3;
-    public static final int TAB_SYSTEM = 4;
-    public static final int TAB_LOGS = 5;
+    public static final int TAB_SYSTEM = 3;
+    public static final int TAB_LOGS = 4;
 
-    private static final String[] TABS = {"PERFORMANCE", "CONTROLS", "AUDIO", "CHEATS", "SYSTEM", "LOGS"};
+    private static final String[] TABS = {"PERFORMANCE", "CONTROLS", "AUDIO", "SYSTEM", "LOGS"};
 
     private final SettingsStore settings;
     private final Callbacks callbacks;
@@ -350,7 +349,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
                     if (callbacks != null) callbacks.onStartLayoutEditor();
                 });
             }
-            final String[] buttonStyles = {"Minimalist", "Iwak"};
+            final String[] buttonStyles = {"Ink Sketch", "Iwak"};
             addOptionRow("Button Style", () -> buttonStyles[settings.buttonStyle % buttonStyles.length], dir -> {
                 settings.buttonStyle = (settings.buttonStyle + (dir == 0 ? 1 : dir) + buttonStyles.length) % buttonStyles.length;
             });
@@ -371,7 +370,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
 
             addOptionRow("Overlay Opacity", () -> settings.buttonOpacity + "%", dir -> {
                 int step = (dir < 0) ? -10 : 10;
-                settings.buttonOpacity = Math.max(30, Math.min(100, settings.buttonOpacity + step));
+                settings.buttonOpacity = Math.max(10, Math.min(100, settings.buttonOpacity + step));
             });
             addToggleRow("Touch Haptic", () -> settings.hapticTouch, v -> settings.hapticTouch = v);
             addToggleRow("Gamepad Rumble", () -> settings.gamepadRumble, v -> settings.gamepadRumble = v);
@@ -387,11 +386,6 @@ public class ConsoleOverlayMenu extends FrameLayout {
                 settings.audioLatency = (settings.audioLatency + (dir == 0 ? 1 : dir) + latNames.length) % latNames.length;
             });
 
-        } else if (currentTab == TAB_CHEATS) {
-            addToggleRow("Unlimited Health", () -> settings.unlimitedHealth, v -> settings.unlimitedHealth = v);
-            addToggleRow("Unlimited Mana (Beast Gauge)", () -> settings.unlimitedMana, v -> settings.unlimitedMana = v);
-            addInfoRow("Target", "Player 1 (Active in Match)");
-
         } else if (currentTab == TAB_SYSTEM) {
             addToggleRow("FPS & Speed HUD", () -> settings.showFpsHud, v -> settings.showFpsHud = v);
             final String[] langs = {"", "English", "Japanese", "German", "French", "Spanish", "Italian"};
@@ -403,6 +397,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
             });
             addInfoRow("Backend", "Vulkan");
             addInfoRow("Project Folder", ProjectStorage.projectDir(getContext()).getAbsolutePath());
+            addInfoRow("Mods Folder", new File(ProjectStorage.projectDir(getContext()), "mods").getAbsolutePath());
             addInfoRow("Active Game ISO", ProjectStorage.describeActiveIso(getContext()));
             if (inGame) {
                 addActionRow("Exit Game", "EXIT", () -> {
@@ -459,7 +454,34 @@ public class ConsoleOverlayMenu extends FrameLayout {
     private interface BoolConsumer { void accept(boolean v); }
 
     private void addToggleRow(String label, BoolSupplier getter, BoolConsumer setter) {
-        addOptionRow(label, () -> getter.get() ? "ON" : "OFF", dir -> setter.accept(!getter.get()));
+        LinearLayout row = makeRowContainer();
+        TextView name = new TextView(getContext());
+        name.setText(label);
+        name.setTextSize(12.5f);
+        name.setTextColor(0xFFE5E7EB);
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView val = new TextView(getContext());
+        val.setTextSize(11);
+        val.setTypeface(Typeface.DEFAULT_BOLD);
+        val.setPadding(dp(12), dp(4), dp(12), dp(4));
+        applyValueStyle(val, getter.get() ? "ON" : "OFF");
+        row.addView(val);
+
+        final int idx = rows.size();
+        RowAdjust adjuster = dir -> setter.accept(!getter.get());
+        Runnable refresh = () -> applyValueStyle(val, getter.get() ? "ON" : "OFF");
+        RowItem item = new RowItem(row, val, adjuster, refresh);
+        rows.add(item);
+
+        row.setOnClickListener(v -> {
+            focusedRow = idx;
+            adjuster.adjust(1);
+            commitSettings();
+            if (idx < rows.size()) refresh.run();
+            updateRowFocusVisuals();
+        });
+        listContainer.addView(row);
     }
 
     private void applyValueStyle(TextView val, String text) {
@@ -476,6 +498,18 @@ public class ConsoleOverlayMenu extends FrameLayout {
         }
     }
 
+    private TextView makeStepArrow(String symbol) {
+        TextView btn = new TextView(getContext());
+        btn.setText(symbol);
+        btn.setTextSize(12);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setTextColor(0xFFE5E7EB);
+        btn.setGravity(Gravity.CENTER);
+        btn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        btn.setBackground(LiquidGlassTheme.makeValueBadge(dp(6), false));
+        return btn;
+    }
+
     private void addOptionRow(String label, StringSupplier valueFn, RowAdjust adjuster) {
         LinearLayout row = makeRowContainer();
         TextView name = new TextView(getContext());
@@ -484,23 +518,57 @@ public class ConsoleOverlayMenu extends FrameLayout {
         name.setTextColor(0xFFE5E7EB);
         row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        LinearLayout stepper = new LinearLayout(getContext());
+        stepper.setOrientation(LinearLayout.HORIZONTAL);
+        stepper.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView prevBtn = makeStepArrow("<");
         TextView val = new TextView(getContext());
         val.setTextSize(11);
         val.setTypeface(Typeface.DEFAULT_BOLD);
+        val.setGravity(Gravity.CENTER);
+        val.setMinWidth(dp(62));
         val.setPadding(dp(10), dp(4), dp(10), dp(4));
         applyValueStyle(val, valueFn.get());
-        row.addView(val);
+        TextView nextBtn = makeStepArrow(">");
+
+        LinearLayout.LayoutParams valLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        valLp.leftMargin = dp(5);
+        valLp.rightMargin = dp(5);
+        stepper.addView(prevBtn);
+        stepper.addView(val, valLp);
+        stepper.addView(nextBtn);
+        row.addView(stepper);
 
         final int idx = rows.size();
         Runnable refresh = () -> applyValueStyle(val, valueFn.get());
         RowItem item = new RowItem(row, val, adjuster, refresh);
         rows.add(item);
 
-        row.setOnClickListener(v -> {
+        prevBtn.setOnClickListener(v -> {
+            focusedRow = idx;
+            adjuster.adjust(-1);
+            commitSettings();
+            if (idx < rows.size()) refresh.run();
+            updateRowFocusVisuals();
+        });
+        nextBtn.setOnClickListener(v -> {
             focusedRow = idx;
             adjuster.adjust(1);
             commitSettings();
             if (idx < rows.size()) refresh.run();
+            updateRowFocusVisuals();
+        });
+        val.setOnClickListener(v -> {
+            focusedRow = idx;
+            adjuster.adjust(1);
+            commitSettings();
+            if (idx < rows.size()) refresh.run();
+            updateRowFocusVisuals();
+        });
+        row.setOnClickListener(v -> {
+            focusedRow = idx;
             updateRowFocusVisuals();
         });
         listContainer.addView(row);

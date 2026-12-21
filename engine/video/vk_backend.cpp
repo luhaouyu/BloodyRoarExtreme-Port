@@ -222,10 +222,11 @@ float Bits(uint32_t v) {
 }
 
 void Color(uint32_t argb, float* o) {
-    o[0] = ((argb >> 16) & 255) / 255.0f;
-    o[1] = ((argb >> 8) & 255) / 255.0f;
-    o[2] = (argb & 255) / 255.0f;
-    o[3] = (argb >> 24) / 255.0f;
+    constexpr float kInv255 = 1.0f / 255.0f;
+    o[0] = float((argb >> 16) & 255) * kInv255;
+    o[1] = float((argb >> 8) & 255) * kInv255;
+    o[2] = float(argb & 255) * kInv255;
+    o[3] = float((argb >> 24) & 255) * kInv255;
 }
 
 VkBlendFactor Blend(uint32_t v, bool alpha) {
@@ -309,66 +310,95 @@ VkFormat VertexFormat(uint32_t dxgi) {
 
 // ---- DXT on the CPU, for GPUs without BC textures (most phones)
 
-void Rgb565(uint16_t c, uint8_t* bgr) {
-    bgr[2] = uint8_t((c >> 11) * 255 / 31);
-    bgr[1] = uint8_t(((c >> 5) & 63) * 255 / 63);
-    bgr[0] = uint8_t((c & 31) * 255 / 31);
+inline uint32_t PackBgra(uint32_t b, uint32_t g, uint32_t r, uint32_t a) {
+    return (b & 255u) | ((g & 255u) << 8) | ((r & 255u) << 16) | ((a & 255u) << 24);
 }
 
-// one 4x4 block's colours, BGRA, out 16 x 4 bytes; dxt1 alpha for the 3 colour mode
-void ColourBlock(const uint8_t* b, bool dxt1, uint8_t* out) {
-    uint16_t c0 = uint16_t(b[0] | b[1] << 8), c1 = uint16_t(b[2] | b[3] << 8);
-    uint8_t pal[4][4] = {};
-    Rgb565(c0, pal[0]);
-    Rgb565(c1, pal[1]);
-    for (int i = 0; i < 4; i++) pal[i][3] = 255;
-    for (int k = 0; k < 3; k++) {
-        if (c0 > c1 || !dxt1) {
-            pal[2][k] = uint8_t((2 * pal[0][k] + pal[1][k]) / 3);
-            pal[3][k] = uint8_t((pal[0][k] + 2 * pal[1][k]) / 3);
-        } else {
-            pal[2][k] = uint8_t((pal[0][k] + pal[1][k]) / 2);
-            pal[3][k] = 0;
-        }
+// Fast bit-shift DXT1/3/5 block decoder for mobile CPUs without GPU BC compression (Mali-G57/PowerVR)
+inline void ColourPalette(const uint8_t* b, bool dxt1, uint32_t pal[4]) {
+    uint32_t c0 = uint32_t(b[0]) | (uint32_t(b[1]) << 8);
+    uint32_t c1 = uint32_t(b[2]) | (uint32_t(b[3]) << 8);
+    uint32_t r0 = (c0 >> 11) & 31u; r0 = (r0 << 3) | (r0 >> 2);
+    uint32_t g0 = (c0 >> 5) & 63u;  g0 = (g0 << 2) | (g0 >> 4);
+    uint32_t b0 = c0 & 31u;         b0 = (b0 << 3) | (b0 >> 2);
+    uint32_t r1 = (c1 >> 11) & 31u; r1 = (r1 << 3) | (r1 >> 2);
+    uint32_t g1 = (c1 >> 5) & 63u;  g1 = (g1 << 2) | (g1 >> 4);
+    uint32_t b1 = c1 & 31u;         b1 = (b1 << 3) | (b1 >> 2);
+    pal[0] = PackBgra(b0, g0, r0, 255u);
+    pal[1] = PackBgra(b1, g1, r1, 255u);
+    if (c0 > c1 || !dxt1) {
+        pal[2] = PackBgra(((2u * b0 + b1 + 1u) * 21846u) >> 16, ((2u * g0 + g1 + 1u) * 21846u) >> 16,
+                          ((2u * r0 + r1 + 1u) * 21846u) >> 16, 255u);
+        pal[3] = PackBgra(((b0 + 2u * b1 + 1u) * 21846u) >> 16, ((g0 + 2u * g1 + 1u) * 21846u) >> 16,
+                          ((r0 + 2u * r1 + 1u) * 21846u) >> 16, 255u);
+    } else {
+        pal[2] = PackBgra((b0 + b1) >> 1, (g0 + g1) >> 1, (r0 + r1) >> 1, 255u);
+        pal[3] = 0u;
     }
-    if (dxt1 && c0 <= c1) pal[3][3] = 0;
-    uint32_t bits = uint32_t(b[4] | b[5] << 8 | b[6] << 16 | uint32_t(b[7]) << 24);
-    for (int i = 0; i < 16; i++) std::memcpy(out + i * 4, pal[(bits >> (i * 2)) & 3], 4);
 }
 
 // a level of DXT1, 3 or 5 blocks (bw x bh per slice, row_pitch bytes a block row) into w x h BGRA texels
 void DecodeDxt(Host host, const std::vector<uint8_t>& in, uint32_t row_pitch, uint32_t w, uint32_t h, uint32_t z,
                std::vector<uint8_t>& out) {
-    uint32_t block = host == Host::BC1 ? 8 : 16;
-    uint32_t bw = std::max(1u, (w + 3) / 4), bh = std::max(1u, (h + 3) / 4);
-    out.assign(size_t(w) * h * z * 4, 0);
-    uint8_t px[64];
-    for (uint32_t s = 0; s < z; s++)
-        for (uint32_t by = 0; by < bh; by++)
+    const uint32_t block = host == Host::BC1 ? 8u : 16u;
+    const uint32_t bw = std::max(1u, (w + 3u) >> 2), bh = std::max(1u, (h + 3u) >> 2);
+    out.resize(size_t(w) * h * z * 4u);
+    uint32_t* dst32 = reinterpret_cast<uint32_t*>(out.data());
+    uint32_t pal[4];
+    uint32_t px[16];
+    for (uint32_t s = 0; s < z; s++) {
+        uint32_t* slice_dst = dst32 + size_t(s) * h * w;
+        for (uint32_t by = 0; by < bh; by++) {
+            const uint32_t y_base = by << 2;
+            const uint32_t y_lim = std::min(4u, h - y_base);
             for (uint32_t bx = 0; bx < bw; bx++) {
-                size_t at = (size_t(s) * bh + by) * row_pitch + size_t(bx) * block;
-                if (at + block > in.size()) continue;
-                const uint8_t* b = &in[at];
-                ColourBlock(host == Host::BC1 ? b : b + 8, host == Host::BC1, px);
-                if (host == Host::BC2) {
-                    for (int i = 0; i < 16; i++) px[i * 4 + 3] = uint8_t(((b[i / 2] >> ((i & 1) * 4)) & 15) * 17);
-                } else if (host == Host::BC3) {
-                    uint8_t a[8] = {b[0], b[1]};
-                    if (a[0] > a[1]) {
-                        for (int i = 1; i < 7; i++) a[i + 1] = uint8_t(((7 - i) * a[0] + i * a[1]) / 7);
+                const size_t at = (size_t(s) * bh + by) * row_pitch + size_t(bx) * block;
+                if (at + block > in.size()) {
+                    std::memset(px, 0, sizeof(px));
+                } else {
+                    const uint8_t* b = &in[at];
+                    const uint8_t* cb = (host == Host::BC1) ? b : b + 8;
+                    ColourPalette(cb, host == Host::BC1, pal);
+                    uint32_t cbits;
+                    std::memcpy(&cbits, cb + 4, 4);
+                    if (host == Host::BC1) {
+                        for (int i = 0; i < 16; i++) px[i] = pal[(cbits >> (i * 2)) & 3u];
+                    } else if (host == Host::BC2) {
+                        for (int i = 0; i < 16; i++) {
+                            uint32_t a = uint32_t(((b[i >> 1] >> ((i & 1) << 2)) & 15u) * 17u);
+                            px[i] = (pal[(cbits >> (i * 2)) & 3u] & 0x00FFFFFFu) | (a << 24);
+                        }
                     } else {
-                        for (int i = 1; i < 5; i++) a[i + 1] = uint8_t(((5 - i) * a[0] + i * a[1]) / 5);
-                        a[6] = 0;
-                        a[7] = 255;
+                        uint32_t a[8] = {b[0], b[1]};
+                        if (a[0] > a[1]) {
+                            for (uint32_t i = 1; i < 7; i++) a[i + 1] = (((7u - i) * a[0] + i * a[1]) * 9363u) >> 16;
+                        } else {
+                            for (uint32_t i = 1; i < 5; i++) a[i + 1] = (((5u - i) * a[0] + i * a[1]) * 13108u) >> 16;
+                            a[6] = 0u;
+                            a[7] = 255u;
+                        }
+                        uint64_t abits = 0;
+                        std::memcpy(&abits, b + 2, 6);
+                        for (int i = 0; i < 16; i++) {
+                            uint32_t av = a[(abits >> (i * 3)) & 7u];
+                            px[i] = (pal[(cbits >> (i * 2)) & 3u] & 0x00FFFFFFu) | (av << 24);
+                        }
                     }
-                    uint64_t bits = 0;
-                    for (int i = 0; i < 6; i++) bits |= uint64_t(b[2 + i]) << (8 * i);
-                    for (int i = 0; i < 16; i++) px[i * 4 + 3] = a[(bits >> (3 * i)) & 7];
                 }
-                for (uint32_t y = 0; y < 4 && by * 4 + y < h; y++)
-                    for (uint32_t x = 0; x < 4 && bx * 4 + x < w; x++)
-                        std::memcpy(&out[((size_t(s) * h + by * 4 + y) * w + bx * 4 + x) * 4], px + (y * 4 + x) * 4, 4);
+                const uint32_t x_base = bx << 2;
+                const uint32_t x_lim = std::min(4u, w - x_base);
+                if (x_lim == 4u) {
+                    for (uint32_t y = 0; y < y_lim; y++) {
+                        std::memcpy(slice_dst + size_t(y_base + y) * w + x_base, px + (y << 2), 16);
+                    }
+                } else {
+                    for (uint32_t y = 0; y < y_lim; y++) {
+                        std::memcpy(slice_dst + size_t(y_base + y) * w + x_base, px + (y << 2), x_lim * 4u);
+                    }
+                }
             }
+        }
+    }
 }
 
 // ---- device memory: 64 MB blocks per memory type, first fit inside them; big allocations get their own
@@ -568,11 +598,14 @@ struct DrawTextures {
     VkImageView view[4] = {};
     VkFormat fmt[4] = {};
     uint32_t levels[4] = {1, 1, 1, 1};
+    uint32_t tex_w[4] = {};
+    uint32_t tex_h[4] = {};
     bool rt[4] = {};
     float k[4] = {1, 1, 1, 1};
     float wide[4] = {};
     bool blur[4] = {};
     bool small = false;  // a stage reads a target smaller than the frame
+    uint32_t active_mask = 0;
 };
 
 struct DrawShaders {
@@ -611,30 +644,87 @@ std::string VertexProgram(const VertexShader& vs, uint16_t regs, uint64_t decode
     return src;
 }
 
+// Returns true if the current pixel pipeline actually samples a bound texture (not merely a stale
+// leftover texture still bound while fixed-function TSS selects DIFFUSE/TFACTOR for a solid fade quad).
+bool ShaderSamplesTexture(const State& s, const DrawTextures& stages) {
+    bool any_tex = stages.info[0].kind != kTexNone || stages.info[1].kind != kTexNone ||
+                   stages.info[2].kind != kTexNone || stages.info[3].kind != kTexNone;
+    if (!any_tex) return false;
+    if (s.ps) {
+        uint32_t tm = s.rs[kRsPsTextureModes];
+        for (int i = 0; i < 4; ++i) {
+            uint32_t m = (tm >> (i * 5)) & 0x1Fu;
+            if (m && m != 4u && m != 5u && m != 0xAu && m != 0x11u && stages.info[i].kind != kTexNone) return true;
+        }
+        return false;
+    }
+    auto op_uses_tex = [](uint32_t op, uint32_t a1, uint32_t a2, uint32_t a0) -> bool {
+        if (op <= 1u) return false;
+        if (op == 2u) return (a1 & 0xFu) == 2u;
+        if (op == 3u) return (a2 & 0xFu) == 2u;
+        return (a1 & 0xFu) == 2u || (a2 & 0xFu) == 2u || (a0 & 0xFu) == 2u;
+    };
+    for (int i = 0; i < 4; ++i) {
+        const auto& t = s.tss[size_t(i)];
+        if (t[kTssColorOp] <= 1u) break;
+        if (stages.info[i].kind != kTexNone) {
+            if (op_uses_tex(t[kTssColorOp], t[kTssColorArg1], t[kTssColorArg2], t[kTssColorArg0]) ||
+                op_uses_tex(t[kTssAlphaOp], t[kTssAlphaArg1], t[kTssAlphaArg2], t[kTssAlphaArg0])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Compute horizontal aspect scale (4:3 / display_aspect) for main-frame draws when displayed wider than 4:3.
-// Keeps both 3D cameras (true Hor+ widescreen) and 2D UI unstretched, while untextured full-screen fades and
-// render-target post-process passes keep 1.0 so they cover the full widescreen frame.
-float Flatten(const Assembled& a, const DrawTextures& stages, bool prog, uint32_t w, uint32_t h, uint32_t frame_w,
-              uint32_t frame_h, float aspect) {
+// Keeps both 3D cameras (true Hor+ widescreen) and 2D UI unstretched, while untextured full-screen fades
+// (including draws with stale bound textures), render-target post-process passes, and full-screen
+// alpha-blended screen overlays keep 1.0 so they cover the full widescreen frame seamlessly.
+float Flatten(const State& s, const Assembled& a, const DrawTextures& stages, bool prog, uint32_t w, uint32_t h,
+              uint32_t frame_w, uint32_t frame_h, float aspect) {
     bool wide = br::config::Current().aspect_mode != 0 && aspect > 1.38f;
     if (!wide || w != frame_w || h != frame_h || !(a.regs & 1)) return 1.0f;
     if (stages.rt[0] || stages.rt[1] || stages.rt[2] || stages.rt[3]) return 1.0f;
-    bool any_tex = stages.info[0].kind != kTexNone || stages.info[1].kind != kTexNone ||
-                   stages.info[2].kind != kTexNone || stages.info[3].kind != kTexNone;
-    if (!any_tex && (!prog || a.vertex_count <= 6)) {
+    bool tex_used = ShaderSamplesTexture(s, stages);
+    if (!prog || a.vertex_count <= 6) {
         const VertexElement& e = a.elements[0];
         const VertexBuffer& vb = a.buffers[e.buffer];
         bool floats = e.format == DXGI_FORMAT_R32G32B32A32_FLOAT || e.format == DXGI_FORMAT_R32G32B32_FLOAT ||
                       e.format == DXGI_FORMAT_R32G32_FLOAT;
         if (floats && vb.src && vb.stride && a.vertex_count && uint64_t(a.vertex_count) * vb.stride <= vb.bytes) {
-            float lo = 1e9f, hi = -1e9f;
+            float lo = 1e9f, hi = -1e9f, loy = 1e9f, hiy = -1e9f;
             for (uint32_t v = 0; v < a.vertex_count; v++) {
-                float x;
-                std::memcpy(&x, vb.src + size_t(v) * vb.stride + e.offset, sizeof(x));
-                lo = std::min(lo, x);
-                hi = std::max(hi, x);
+                float p[2];
+                std::memcpy(p, vb.src + size_t(v) * vb.stride + e.offset, sizeof(p));
+                lo = std::min(lo, p[0]);
+                hi = std::max(hi, p[0]);
+                loy = std::min(loy, p[1]);
+                hiy = std::max(hiy, p[1]);
             }
-            if (hi - lo >= float(w) * 0.9f) return 1.0f;
+            bool full_x = (hi - lo >= float(w) * 0.9f) || (lo <= -0.9f && hi >= 0.9f && (hi - lo) <= 2.2f);
+            bool full_y = (hiy - loy >= float(h) * 0.9f) || (loy <= -0.9f && hiy >= 0.9f && (hiy - loy) <= 2.2f);
+            if (full_x) {
+                if (!tex_used) return 1.0f;  // Solid/gradient full-screen black transition fade or flash
+                if (s.textures[0]) {
+                    TextureDesc td;
+                    if (Describe(s.textures[0], td)) {
+                        // In Fill mode (aspect_mode == 2), let full-width YUY2/UYVY FMV cutscenes fill horizontally
+                        if (br::config::Current().aspect_mode == 2 && (td.format == 0x24 || td.format == 0x25))
+                            return 1.0f;
+                        // Full-screen alpha-blended small/tiled post-process overlays
+                        if (full_y && a.vertex_count <= 6 && s.simple[kMBlendEnable >> 2] != 0) {
+                            bool effect_tex = (td.width <= 256 || td.height <= 256);
+                            if (!effect_tex) {
+                                for (const auto& t : s.tss) {
+                                    if (t[kTssAddressU] == 1 || t[kTssAddressV] == 1) { effect_tex = true; break; }
+                                }
+                            }
+                            if (effect_tex) return 1.0f;
+                        }
+                    }
+                }
+            }
         }
     }
     return 4.0f / 3.0f / aspect;
@@ -847,48 +937,51 @@ void FillSurfaceConstants(const State& s, GuestExtent size, DrawConstants& c) {
 }
 
 void FillCombinerConstants(const State& s, DrawConstants& c) {
-    for (int i = 0; i < 8; i++) {
-        Color(SimpleState(s, kMPsConstant0 + i * 4), c.pc[i * 2]);
-        Color(SimpleState(s, kMPsConstant1 + i * 4), c.pc[i * 2 + 1]);
+    if (s.ps) {
+        for (int i = 0; i < 8; i++) {
+            Color(SimpleState(s, kMPsConstant0 + i * 4), c.pc[i * 2]);
+            Color(SimpleState(s, kMPsConstant1 + i * 4), c.pc[i * 2 + 1]);
+        }
+        Color(SimpleState(s, kMPsFinalConstant0), c.pc[16]);
+        Color(SimpleState(s, kMPsFinalConstant1), c.pc[17]);
     }
-    Color(SimpleState(s, kMPsFinalConstant0), c.pc[16]);
-    Color(SimpleState(s, kMPsFinalConstant1), c.pc[17]);
     Color(s.rs[kRsTextureFactor], c.tfactor);
 }
 
 constexpr float kGlowBoxTexels = 3.0f;
 constexpr float kBlurTapTexels = 7.0f / 6;
 
-void FillTexelConstants(int i, const TextureDesc& d, const DrawTextures& stages, DrawConstants& c) {
-    c.texsize[i][0] = float(d.width);
-    c.texsize[i][1] = float(d.height);
+void FillTexelConstants(int i, uint32_t width, uint32_t height, const DrawTextures& stages, DrawConstants& c) {
+    c.texsize[i][0] = float(width);
+    c.texsize[i][1] = float(height);
     // the console samples pixels at integer positions, the host half a pixel on: targets are read half a texel back
     if (!stages.rt[i]) return;
     float k = stages.k[i];
-    c.texsize[i][2] = -0.5f / (float(d.width) * k);
-    c.texsize[i][3] = -0.5f / (float(d.height) * k);
+    c.texsize[i][2] = -0.5f / (float(width) * k);
+    c.texsize[i][3] = -0.5f / (float(height) * k);
     if (stages.wide[i] > 0) {
         bool blur = stages.blur[i];
         float fw = blur ? kBlurTapTexels : kGlowBoxTexels;
         float per_texel = blur ? 1.0f : 0.5f;
         float n = std::ceil(fw * stages.wide[i] * per_texel);
-        c.spread[i][0] = fw / (n * float(d.width) * k);
-        c.spread[i][1] = fw / (n * float(d.height) * k);
+        c.spread[i][0] = fw / (n * float(width) * k);
+        c.spread[i][1] = fw / (n * float(height) * k);
         c.spread[i][2] = n;
     }
 }
 
 void FillTextureConstants(const State& s, const DrawTextures& stages, DrawConstants& c) {
     for (int i = 0; i < 4; i++) {
-        TextureDesc d;
-        if (s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d)) FillTexelConstants(i, d, stages, c);
-        const auto& t = s.tss[size_t(i)];
-        c.bump[i][0] = Bits(t[kTssBumpEnvMat00]);
-        c.bump[i][1] = Bits(t[kTssBumpEnvMat01]);
-        c.bump[i][2] = Bits(t[kTssBumpEnvMat10]);
-        c.bump[i][3] = Bits(t[kTssBumpEnvMat11]);
-        c.bumpl[i][0] = Bits(t[kTssBumpEnvLScale]);
-        c.bumpl[i][1] = Bits(t[kTssBumpEnvLOffset]);
+        if (stages.tex_w[i]) FillTexelConstants(i, stages.tex_w[i], stages.tex_h[i], stages, c);
+        if (s.ps) {
+            const auto& t = s.tss[size_t(i)];
+            c.bump[i][0] = Bits(t[kTssBumpEnvMat00]);
+            c.bump[i][1] = Bits(t[kTssBumpEnvMat01]);
+            c.bump[i][2] = Bits(t[kTssBumpEnvMat10]);
+            c.bump[i][3] = Bits(t[kTssBumpEnvMat11]);
+            c.bumpl[i][0] = Bits(t[kTssBumpEnvLScale]);
+            c.bumpl[i][1] = Bits(t[kTssBumpEnvLOffset]);
+        }
     }
 }
 
@@ -1235,6 +1328,7 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipelineCache cache_ = VK_NULL_HANDLE;
     size_t cache_saved_ = 0;
+    size_t cache_pipes_saved_ = 0;
     VkSemaphore timeline_ = VK_NULL_HANDLE;
     std::atomic<uint64_t> value_{0};
     Frame frames_[kFrames];
@@ -2163,6 +2257,7 @@ VkRenderPass VulkanBackend::Pass(VkFormat color, VkFormat depth, uint32_t clear_
     const bool clear_c = (clear_mask & 1u) != 0;
     const bool clear_z = (clear_mask & 2u) != 0;
     const bool clear_s = (clear_mask & 4u) != 0;
+    const bool discard_c = (clear_mask & 8u) != 0;
     VkAttachmentDescription at[2] = {};
     VkAttachmentReference cr{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkAttachmentReference dr{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
@@ -2170,7 +2265,10 @@ VkRenderPass VulkanBackend::Pass(VkFormat color, VkFormat depth, uint32_t clear_
     sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     uint32_t n = 0;
     if (color != VK_FORMAT_UNDEFINED) {
-        at[n] = {0, color, VK_SAMPLE_COUNT_1_BIT, clear_c ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+        VkAttachmentLoadOp color_load = discard_c ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
+                                        : clear_c ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                  : VK_ATTACHMENT_LOAD_OP_LOAD;
+        at[n] = {0, color, VK_SAMPLE_COUNT_1_BIT, color_load,
                  VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         cr.attachment = n++;
@@ -2634,7 +2732,10 @@ void VulkanBackend::UploadTarget(Target& t, const Surface& s) {
     if (Format(d.format).depth) return;
     std::vector<uint8_t> px;
     uint32_t pitch;
-    bool over = !t.drawn && d.width == t.gw && d.height == t.gh && t.read.size() == size_t(t.gw) * t.gh * 4;
+    // LatchCpuChanges reads raw 32-bit BGRA8 at GuestPitch; only valid for 32-bit color formats (never YUY2/16-bit)
+    bool is_bgra32 = (d.format == 0x12 || d.format == 0x1E || d.format == 0x06 || d.format == 0x07);
+    bool over = is_bgra32 && !t.drawn && d.width == t.gw && d.height == t.gh &&
+                t.read.size() == size_t(t.gw) * t.gh * 4;
     if (over) {
         pitch = t.gw * 4;
         px = LatchCpuChanges(t);
@@ -2645,10 +2746,11 @@ void VulkanBackend::UploadTarget(Target& t, const Surface& s) {
     if (!PixelImage(tex, px, pitch, d.width, d.height)) return;
     float uv[4] = {0, 0, 1, 1};
     VkRect2D dst_rect = {{0, 0}, {t.w, t.h}};
-    // Keep full-frame CPU uploads (e.g., WMV FMV overlays & splash images) properly proportioned 4:3 in widescreen
+    // Keep full-frame CPU uploads (e.g., WMV FMV overlays & splash images) properly proportioned 4:3 in 16:9 mode;
+    // in Fill mode (aspect_mode == 2), allow full-frame uploads to fill horizontally.
     float display_aspect = CurrentDisplayAspect();
     if (!over && d.width == guest_w_ && d.height == guest_h_ &&
-        br::config::Current().aspect_mode != 0 && display_aspect > 1.38f) {
+        br::config::Current().aspect_mode == 1 && display_aspect > 1.38f) {
         float narrow = 4.0f / 3.0f / display_aspect;
         uint32_t dst_w = std::clamp<uint32_t>(uint32_t(std::lround(float(t.w) * narrow)), 1u, t.w);
         int32_t pad_x = int32_t(t.w - dst_w) / 2;
@@ -2703,13 +2805,13 @@ Image* VulkanBackend::Feedback(Target& t) {
 
 // a depth buffer drawn as colour into another depth buffer's memory: copied as depth
 bool VulkanBackend::DepthCopy(const State& s) {
-    TextureDesc d;
-    if (!s.rt.header || !s.textures[0] || !Describe(s.textures[0], d) || Format(d.format).depth || d.cube ||
-        d.depth != 1)
-        return false;
+    if (!s.rt.header || !s.textures[0]) return false;
     auto di = targets_.find(TargetMapKey(mem::VirtualFromPhysical(s.rt.data), true));
+    if (di == targets_.end()) return false;
+    TextureDesc d;
+    if (!Describe(s.textures[0], d) || Format(d.format).depth || d.cube || d.depth != 1) return false;
     auto si = targets_.find(TargetMapKey(d.data, true));
-    if (di == targets_.end() || si == targets_.end() || di == si) return false;
+    if (si == targets_.end() || di == si) return false;
     Target& dst = di->second;
     Target& src = si->second;
     Alloc cb = Constants(nullptr, 0);
@@ -2890,12 +2992,16 @@ void VulkanBackend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInf
             size_t src_rows = pitch ? src->size() / pitch / md : 0;
             Alloc a = Upload(VkDeviceSize(row) * rows * md, 16);
             if (!a.cpu) continue;
-            for (uint32_t z = 0; z < md; z++)
-                for (uint32_t y = 0; y < rows; y++) {
-                    uint8_t* dst = a.cpu + (size_t(z) * rows + y) * row;
-                    if (y < src_rows) std::memcpy(dst, &(*src)[(size_t(z) * src_rows + y) * pitch], std::min(pitch, row));
-                    else std::memset(dst, 0, row);
-                }
+            if (pitch == row && src_rows == rows && src->size() >= size_t(row) * rows * md) {
+                std::memcpy(a.cpu, src->data(), size_t(row) * rows * md);
+            } else {
+                for (uint32_t z = 0; z < md; z++)
+                    for (uint32_t y = 0; y < rows; y++) {
+                        uint8_t* dst = a.cpu + (size_t(z) * rows + y) * row;
+                        if (y < src_rows) std::memcpy(dst, &(*src)[(size_t(z) * src_rows + y) * pitch], std::min(pitch, row));
+                        else std::memset(dst, 0, row);
+                    }
+            }
             VkBufferImageCopy c{a.off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, l, f, 1}, {0, 0, 0}, {mw, mh, md}};
             vkCmdCopyBufferToImage(Cb(), a.buf, tx.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
         }
@@ -2919,9 +3025,12 @@ VkImageView VulkanBackend::BindGuestTexture(const State& s, int stage, const Tex
         bool ep_changed = (t.dirty_epoch != de);
         t.palette = palette.hash;
         t.dirty_epoch = de;
-        // Static textures unchanged for 3+ frames with unchanged DirtyEpoch are spot-checked every 12 frames
-        // instead of re-hashing megabytes of RAM every frame on low-end memory buses.
-        bool check_mem = !same || pal_changed || ep_changed || t.stable < 3 || ((presents_ + key) % 12 == 0);
+        // Static textures unchanged for 3+ frames with unchanged DirtyEpoch are spot-checked every 60 frames
+        // instead of re-hashing RAM frequently on mobile memory buses.
+        // Streaming YUV video textures (YUY2=0x24, UYVY=0x25) are updated every frame via guest LockRect
+        // without MarkDirty, so always check their signature to avoid freezes after black intro frames.
+        bool streaming_yuv = (d.format == 0x24 || d.format == 0x25);
+        bool check_mem = !same || pal_changed || ep_changed || streaming_yuv || t.stable < 3 || ((presents_ + key) % 60 == 0);
         if (check_mem) {
             uint64_t sig = MemSig(d.data, TotalSize(d)) ^ de ^ palette.hash;
             if (sig != t.sig || !same) {
@@ -2949,19 +3058,57 @@ VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& 
     stages.wide[stage] = 0;
     stages.fmt[stage] = kBgra;
     stages.levels[stage] = 1;
+    stages.tex_w[stage] = 0;
+    stages.tex_h[stage] = 0;
     TextureDesc d;
     if (!s.textures[size_t(stage)] || !Describe(s.textures[size_t(stage)], d)) return VK_NULL_HANDLE;
+    stages.tex_w[stage] = d.width;
+    stages.tex_h[stage] = d.height;
     const FormatInfo& fi = Format(d.format);
     info.kind = TextureKind(d);
     info.rect = d.linear;
     auto tit = targets_.find(TargetMapKey(d.data, fi.depth));
-    if (tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed)
-        return BindTargetTexture(s, stage, d, tit->second, true, stages);
+    if (tit != targets_.end()) {
+        // YUY2/UYVY (0x24/0x25) and 8-bit formats cannot be NV2A color render targets; if a freed render
+        // target's contiguous address was reused for a YUY2 video texture, evict the stale Target so
+        // UploadTarget/LatchCpuChanges never misinterprets 16bpp YUY2 as 32bpp BGRA8.
+        bool non_rt_fmt = (d.format == 0x24 || d.format == 0x25 || d.format == 0x0B || d.format == 0x00 ||
+                           d.format == 0x13 || d.format == 0x19 || d.format == 0x1F);
+        if (non_rt_fmt) {
+            ReleaseTarget(tit);
+        } else if (!d.cube && d.depth == 1 && !fi.compressed) {
+            return BindTargetTexture(s, stage, d, tit->second, true, stages);
+        }
+    }
     return BindGuestTexture(s, stage, d, fi, stages);
 }
 
 bool VulkanBackend::BindStageTextures(const State& s, DrawTextures& stages) {
-    for (int i = 0; i < 4; i++) stages.view[i] = BindTexture(s, i, stages);
+    uint32_t active = 0;
+    if (s.ps) {
+        uint32_t modes = s.rs[kRsPsTextureModes];
+        for (int i = 0; i < 4; i++) {
+            uint32_t m = (modes >> (i * 5)) & 0x1Fu;
+            if (m && m != 4u && m != 5u && m != 0xAu && m != 0x11u) active |= (1u << i);
+        }
+    } else {
+        for (int i = 0; i < 4; i++) {
+            if (s.tss[size_t(i)][kTssColorOp] <= 1u) break;
+            active |= (1u << i);
+        }
+    }
+    stages.active_mask = active;
+    for (int i = 0; i < 4; i++) {
+        if ((active >> i) & 1u) {
+            stages.view[i] = BindTexture(s, i, stages);
+        } else {
+            stages.info[i] = {};
+            stages.rt[i] = false;
+            stages.tex_w[i] = 0;
+            stages.tex_h[i] = 0;
+            stages.view[i] = dummy_[0].view;
+        }
+    }
     // a stage without a texture reads a black one of its kind
     for (int i = 0; i < 4; i++) {
         if (stages.view[i]) continue;
@@ -3089,7 +3236,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     FillFogConstants(s, c);
     FillCombinerConstants(s, c);
     FillTextureConstants(s, stages, c);
-    c.ext[0] = Flatten(a, stages, sh.prog, size.w, size.h, guest_w_, guest_h_, display_aspect);
+    c.ext[0] = Flatten(s, a, stages, sh.prog, size.w, size.h, guest_w_, guest_h_, display_aspect);
     if (sh.fixed_transform) {
         FillTransformConstants(s, size, c, c.ext[0] > 0.0f ? c.ext[0] : 1.0f);
         FillLightConstants(s, sh.fk, c);
@@ -3148,9 +3295,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         ib = Upload(ibytes, 4);
         std::memcpy(ib.cpu, a.index_src, ibytes);
     }
-    bool clamp = AnyStageWraps(s) && UnitTexcoords(a);
+    bool clamp = (!a.pretransformed && a.vertex_count > 32) ? false : (AnyStageWraps(s) && UnitTexcoords(a));
     VkSampler samplers[4];
-    for (int i = 0; i < 4; i++) samplers[i] = s.textures[size_t(i)] ? StageSampler(s, i, stages, clamp) : point_;
+    for (int i = 0; i < 4; i++)
+        samplers[i] = (((stages.active_mask >> i) & 1u) && s.textures[size_t(i)]) ? StageSampler(s, i, stages, clamp) : point_;
     VkDescriptorSet set = Set(stages.view, samplers);
 
     // the rendering
@@ -3255,6 +3403,10 @@ void VulkanBackend::ClearTarget(Target& t, const State& s, uint32_t count, const
     } else {
         // pixels the CPU wrote before this clear go in first, a later upload would paint over the clear
         if (LatchCpuWrite(t)) UploadTarget(t, s.rt);
+        if ((!count || !rects) && s.viewport.x == 0 && s.viewport.y == 0 &&
+            s.viewport.w >= t.gw && s.viewport.h >= t.gh) {
+            t.sides = presents_;
+        }
         ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         Color(color, ca.clearValue.color.float32);
         if (!(rendering_ && rend_color_ == &t.img)) BeginRender(&t.img, nullptr);
@@ -3267,6 +3419,13 @@ void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, 
     Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
 
+    // Mobile TBDR optimization: if clearing depth/stencil mid-pass while already rendering to (color, ds),
+    // clear depth in-place via vkCmdClearAttachments instead of splitting the tile render pass.
+    if (!rt && ds && rendering_ && rend_depth_ == &ds->img) {
+        ClearTarget(*ds, s, count, rects, flags, color, z, stencil);
+        return;
+    }
+
     // Mobile TBDR optimization: full-target clears use VK_ATTACHMENT_LOAD_OP_CLEAR in a single combined pass
     // instead of splitting color & depth into separate LOAD_OP_LOAD passes (saves 3x tile load/store on Mali).
     if (!count || !rects) {
@@ -3274,16 +3433,24 @@ void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, 
         if (ref) {
             const auto& v = s.viewport;
             bool full_vp = (v.x == 0 && v.y == 0 && v.w >= ref->gw && v.h >= ref->gh);
-            bool same_dims = (!rt || !ds || (rt->w == ds->w && rt->h == ds->h));
+            Target* keep_rt = rt;
+            if (!keep_rt && ds && s.rt.header) {
+                Target* cur_rt = FindTarget(s.rt, false);
+                if (cur_rt && cur_rt->w == ds->w && cur_rt->h == ds->h) keep_rt = cur_rt;
+            }
+            bool same_dims = (!keep_rt || !ds || (keep_rt->w == ds->w && keep_rt->h == ds->h));
             if (full_vp && same_dims) {
                 if (rt && LatchCpuWrite(*rt)) UploadTarget(*rt, s.rt);
                 float rgba[4] = {};
                 Color(color, rgba);
                 bool cz = ds && (flags & kClearZ) != 0;
                 bool cs = ds && (flags & kClearStencil) != 0 && ds->img.stencil;
-                BeginRenderClear(rt ? &rt->img : nullptr, ds ? &ds->img : nullptr,
+                BeginRenderClear(keep_rt ? &keep_rt->img : nullptr, ds ? &ds->img : nullptr,
                                  rt != nullptr, cz, cs, rgba, std::clamp(z, 0.0f, 1.0f), stencil & 0xFF);
-                if (rt) rt->drawn = true;
+                if (rt) {
+                    rt->drawn = true;
+                    rt->sides = presents_;
+                }
                 if (ds) ds->drawn = true;
                 return;
             }
@@ -3521,12 +3688,12 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         begin_rendering_(cb, &ri);
     } else {
         VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        bi.renderPass = Pass(swap_fmt_, VK_FORMAT_UNDEFINED, 1u);
+        bi.renderPass = Pass(swap_fmt_, VK_FORMAT_UNDEFINED, covers_all ? 8u : 1u);
         bi.framebuffer = Framebuffer(swap_fmt_, VK_FORMAT_UNDEFINED, swap_views_[index], VK_NULL_HANDLE,
                                      swap_extent_.width, swap_extent_.height);
         bi.renderArea = ri.renderArea;
-        bi.clearValueCount = 1;
-        bi.pClearValues = &ca.clearValue;
+        bi.clearValueCount = covers_all ? 0u : 1u;
+        bi.pClearValues = covers_all ? nullptr : &ca.clearValue;
         vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     }
     if (pipe) {
@@ -3675,7 +3842,10 @@ void VulkanBackend::Present(const Surface& front) {
         if (time_bits_) g_gpu_load = float(std::min(100.0, gpu_ns_ / (el * 1e7)));
         gpu_ns_ = 0;
     }
-    if (presents_ % 600 == 0) SavePipelineCache();
+    if (presents_ % 600 == 0 || (presents_ % 120 == 0 && pipelines_.size() >= cache_pipes_saved_ + 8)) {
+        SavePipelineCache();
+        cache_pipes_saved_ = pipelines_.size();
+    }
     ApplySettings();
 }
 

@@ -100,6 +100,7 @@ public class LiquidGlassPadView extends View {
     private SettingsStore settings;
     private final HostCallbacks callbacks;
     private final IwakButtonAtlas iwakAtlas = new IwakButtonAtlas();
+    private final BrInkButtonAtlas inkAtlas = new BrInkButtonAtlas();
 
     // Left Analog Stick (LS) — ergonomic lower-left position matching PS4/Dolphin minimalist reference
     private float stickDefX = 0.215f, stickDefY = 0.740f, stickDefR = 0.132f;
@@ -108,8 +109,8 @@ public class LiquidGlassPadView extends View {
     private float stickWellX = -1, stickWellY = -1;
     private float stickTiltX = 0f, stickTiltY = 0f;
 
-    // Optional Right Analog Stick (RS)
-    private float rstickDefX = 0.710f, rstickDefY = 0.770f, rstickDefR = 0.115f;
+    // Optional Right Analog Stick (RS) — positioned cleanly left of X button matching reference layout
+    private float rstickDefX = 0.635f, rstickDefY = 0.770f, rstickDefR = 0.115f;
     private float rstickFx = rstickDefX, rstickFy = rstickDefY, rstickFr = rstickDefR;
     private int rstickPointer = -1;
     private float rstickTiltX = 0f, rstickTiltY = 0f;
@@ -162,6 +163,8 @@ public class LiquidGlassPadView extends View {
         loadLayout();
         if (settings != null && settings.buttonStyle == SettingsStore.STYLE_IWAK) {
             iwakAtlas.ensureLoaded(ctx);
+        } else {
+            inkAtlas.ensureLoaded(ctx);
         }
     }
 
@@ -202,6 +205,8 @@ public class LiquidGlassPadView extends View {
         this.settings = s;
         if (s != null && s.buttonStyle == SettingsStore.STYLE_IWAK) {
             iwakAtlas.ensureLoaded(getContext());
+        } else {
+            inkAtlas.ensureLoaded(getContext());
         }
         if (!editMode && s != null && !s.touchControls) {
             releaseAllInputs();
@@ -656,10 +661,11 @@ public class LiquidGlassPadView extends View {
     @Override
     protected void onDraw(Canvas c) {
         if (!editMode && settings != null && !settings.touchControls) return;
-        float opacity = clamp(settings.buttonOpacity / 100f, 0.25f, 1.0f);
+        float opacity = clamp(settings.buttonOpacity / 100f, 0.10f, 1.0f);
         float w = getWidth(), h = getHeight();
         boolean useIwak = settings.buttonStyle == SettingsStore.STYLE_IWAK;
         if (useIwak) iwakAtlas.ensureLoaded(getContext());
+        else inkAtlas.ensureLoaded(getContext());
 
         // 1. Left Analog Stick (LS Move)
         if (showStick()) {
@@ -728,14 +734,15 @@ public class LiquidGlassPadView extends View {
                             k.isTrigger, k.isRightSide, pressed, sel, opacity);
                 }
             } else {
+                String hint = settings.showButtonHints ? k.hint : null;
                 if (useIwak) {
                     iwakAtlas.drawFaceButton(c, rect.centerX(), rect.centerY(), rect.width() * 0.5f,
-                            k.id, settings.showButtonHints ? k.hint : null, k.hintSide,
-                            pressed, sel, opacity);
-                } else {
+                            k.id, hint, k.hintSide, pressed, sel, opacity);
+                } else if (!inkAtlas.drawFaceButton(c, rect.centerX(), rect.centerY(), rect.width() * 0.5f,
+                            k.id, hint, k.hintSide, pressed, sel, opacity)) {
                     float r = rect.width() * 0.5f * (pressed ? 0.94f : 1.0f);
                     LiquidGlassTheme.drawMinimalCircle(c, rect.centerX(), rect.centerY(), r,
-                            k.badge, k.iconType, k.psSymbol, settings.showButtonHints ? k.hint : null, k.hintSide,
+                            k.badge, k.iconType, k.psSymbol, hint, k.hintSide,
                             pressed, sel, opacity);
                 }
             }
@@ -747,7 +754,7 @@ public class LiquidGlassPadView extends View {
     private void saveLayout() {
         try {
             JSONObject root = new JSONObject();
-            root.put("version", 4);
+            root.put("version", 5);
             root.put("STICK", pack(stickFx, stickFy, stickFr));
             root.put("RSTICK", pack(rstickFx, rstickFy, rstickFr));
             root.put("DPAD", pack(dpadFx, dpadFy, dpadFr));
@@ -780,7 +787,7 @@ public class LiquidGlassPadView extends View {
             }
             JSONObject root = new JSONObject(new String(data, StandardCharsets.UTF_8));
             // Only apply layout v2 (minimalist layout); v1 old layout auto-migrates to new minimalist positions
-            if (root.optInt("version", 1) < 4) return;
+            if (root.optInt("version", 1) < 5) return;
             if (root.has("STICK")) {
                 JSONObject o = root.getJSONObject("STICK");
                 stickFx = (float) o.optDouble("x", stickDefX);

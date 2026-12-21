@@ -134,8 +134,8 @@ public final class SettingsStore {
         s.consoleLanguage = p.getInt("consoleLanguage", 1);
         s.showFpsHud = p.getBoolean("showFpsHud", true);
         s.verboseLog = p.getBoolean("verboseLog", false);
-        s.unlimitedHealth = p.getBoolean("unlimitedHealth", false);
-        s.unlimitedMana = p.getBoolean("unlimitedMana", false);
+        s.unlimitedHealth = false;
+        s.unlimitedMana = false;
         return s;
     }
 
@@ -187,7 +187,7 @@ public final class SettingsStore {
                     anisotropy, postFilter, fxaa,
                     masterVolume, muted, audioLatency,
                     hapticTouch, gamepadRumble, consoleLanguage,
-                    showFpsHud, verboseLog, unlimitedHealth, unlimitedMana);
+                    showFpsHud, verboseLog, false, false);
         } catch (UnsatisfiedLinkError ignored) {
             // libbrextreme.so may not be loaded yet
         }

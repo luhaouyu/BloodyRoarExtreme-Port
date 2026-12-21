@@ -87,6 +87,7 @@ void Configure(const std::string& project_dir, const std::string& internal_dir, 
     g_paths.internal_dir = internal_dir.empty() ? g_paths.project_dir : fs::path(internal_dir);
     g_paths.hdd_dir = g_paths.project_dir / "hdd";
     g_paths.config_dir = g_paths.project_dir / "config";
+    g_paths.mods_dir = g_paths.project_dir / "mods";
     g_paths.shader_cache = g_paths.internal_dir / "shader_cache";
     g_paths.custom_iso_path = custom_iso;
 
@@ -94,6 +95,7 @@ void Configure(const std::string& project_dir, const std::string& internal_dir, 
     fs::create_directories(g_paths.project_dir, ec);
     fs::create_directories(g_paths.hdd_dir, ec);
     fs::create_directories(g_paths.config_dir, ec);
+    fs::create_directories(g_paths.mods_dir, ec);
     fs::create_directories(g_paths.shader_cache, ec);
 }
 
