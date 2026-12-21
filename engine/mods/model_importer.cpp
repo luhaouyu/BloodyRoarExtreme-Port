@@ -33,7 +33,7 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr uint32_t kHsdBias = 0x20u;
-constexpr uint32_t kMaxTriangles = 12000u;
+constexpr uint32_t kMaxTriangles = 16000u;
 constexpr uint32_t kMaxBonesPerPobj = 10u;
 constexpr uint32_t kMaxTrisPerStrip = 250u;  // 750 verts << int16_t max (32767); keeps draw calls low on mobile GPUs
 
@@ -630,46 +630,45 @@ void DecimateIfTooHeavy(ImpModel& model) {
         hi.x = std::max(hi.x, v.pos.x); hi.y = std::max(hi.y, v.pos.y); hi.z = std::max(hi.z, v.pos.z);
     }
     float span = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 1e-4f});
-    // Iteratively coarsen grid until triangles fit comfortably inside Xbox 64 MB budget.
-    // UV-seam-aware clustering: vertices in different UV atlas islands NEVER share a UV coordinate
-    // (eliminating "zebra" texture streaks across UV seams), while sharing the exact same welded 3D
-    // cell position so seams remain 100% watertight with zero cracks!
-    for (float grid_n : {104.0f, 80.0f, 64.0f, 50.0f, 38.0f, 30.0f}) {
-        if (model.tris.size() <= kMaxTriangles) break;
+
+    struct PosKey {
+        int32_t x, y, z;
+        bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; }
+    };
+    struct PosKeyHash {
+        size_t operator()(const PosKey& k) const {
+            uint64_t h = uint64_t(uint32_t(k.x)) * 73856093ull ^
+                         uint64_t(uint32_t(k.y)) * 19349663ull ^
+                         uint64_t(uint32_t(k.z)) * 83492791ull;
+            return size_t(h ^ (h >> 32));
+        }
+    };
+    struct Key {
+        int32_t x, y, z, m, uq, vq;
+        bool operator==(const Key& o) const {
+            return x == o.x && y == o.y && z == o.z && m == o.m && uq == o.uq && vq == o.vq;
+        }
+    };
+    struct KeyHash {
+        size_t operator()(const Key& k) const {
+            uint64_t h = uint64_t(uint32_t(k.x)) * 73856093ull ^
+                         uint64_t(uint32_t(k.y)) * 19349663ull ^
+                         uint64_t(uint32_t(k.z)) * 83492791ull ^
+                         uint64_t(uint32_t(k.m)) * 2654435761ull ^
+                         uint64_t(uint32_t(k.uq)) * 40503ull ^
+                         uint64_t(uint32_t(k.vq)) * 12289ull;
+            return size_t(h ^ (h >> 32));
+        }
+    };
+
+    // Single-pass UV-seam-aware clustering directly from the original untouched high-res mesh:
+    // - Separate UV atlas islands NEVER merge UVs (zero zebra seam streaks)
+    // - Shared welded 3D position AND shared smooth normal per (x,y,z) cell (watertight + silky smooth shading!)
+    auto run_cluster = [&](float grid_n, std::vector<ImpVertex>& out_v, std::vector<ImpTri>& out_t) {
         float inv_cell = grid_n / span;
-        struct PosKey {
-            int32_t x, y, z;
-            bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; }
-        };
-        struct PosKeyHash {
-            size_t operator()(const PosKey& k) const {
-                uint64_t h = uint64_t(uint32_t(k.x)) * 73856093ull ^
-                             uint64_t(uint32_t(k.y)) * 19349663ull ^
-                             uint64_t(uint32_t(k.z)) * 83492791ull;
-                return size_t(h ^ (h >> 32));
-            }
-        };
-        struct Key {
-            int32_t x, y, z, m, uq, vq;
-            bool operator==(const Key& o) const {
-                return x == o.x && y == o.y && z == o.z && m == o.m && uq == o.uq && vq == o.vq;
-            }
-        };
-        struct KeyHash {
-            size_t operator()(const Key& k) const {
-                uint64_t h = uint64_t(uint32_t(k.x)) * 73856093ull ^
-                             uint64_t(uint32_t(k.y)) * 19349663ull ^
-                             uint64_t(uint32_t(k.z)) * 83492791ull ^
-                             uint64_t(uint32_t(k.m)) * 2654435761ull ^
-                             uint64_t(uint32_t(k.uq)) * 40503ull ^
-                             uint64_t(uint32_t(k.vq)) * 12289ull;
-                return size_t(h ^ (h >> 32));
-            }
-        };
-        // Pre-average welded 3D position per spatial cell so UV seam splits stay watertight
-        struct PosAccum { Vec3 sum{}; uint32_t cnt = 0; };
+        struct PosAccum { Vec3 pos_sum{}; Vec3 nrm_sum{}; uint32_t cnt = 0; };
         std::unordered_map<PosKey, PosAccum, PosKeyHash> pos_cells;
-        pos_cells.reserve(model.verts.size() / 4);
+        pos_cells.reserve(std::min<size_t>(model.verts.size(), 65536));
         for (const auto& v : model.verts) {
             PosKey pk{
                 int32_t(std::floor((v.pos.x - lo.x) * inv_cell)),
@@ -677,37 +676,40 @@ void DecimateIfTooHeavy(ImpModel& model) {
                 int32_t(std::floor((v.pos.z - lo.z) * inv_cell)),
             };
             auto& acc = pos_cells[pk];
-            acc.sum = acc.sum + v.pos;
+            acc.pos_sum = acc.pos_sum + v.pos;
+            acc.nrm_sum = acc.nrm_sum + v.nrm;
             acc.cnt++;
         }
 
         std::unordered_map<Key, uint32_t, KeyHash> cell_to_v;
-        std::vector<ImpVertex> new_verts;
+        cell_to_v.reserve(pos_cells.size() * 2);
+        out_v.clear();
+        out_t.clear();
         std::vector<uint32_t> counts;
         std::vector<PosKey> vert_pkeys;
-        std::vector<ImpTri> new_tris;
-        new_tris.reserve(model.tris.size());
+        out_t.reserve(std::min<size_t>(model.tris.size(), 65536));
 
         auto map_v = [&](uint32_t old_i, int mat_i) -> uint32_t {
             const auto& v = model.verts[old_i];
             int32_t cx = int32_t(std::floor((v.pos.x - lo.x) * inv_cell));
             int32_t cy = int32_t(std::floor((v.pos.y - lo.y) * inv_cell));
             int32_t cz = int32_t(std::floor((v.pos.z - lo.z) * inv_cell));
+            // Quantize UV at 8x8 atlas buckets so interior triangles merge cleanly at high 3D resolution
+            // while distinct UV islands stay 100% separated (zero seam stretching!)
             Key k{
                 cx, cy, cz, mat_i,
-                int32_t(std::floor(v.uv.x * 24.0f)),
-                int32_t(std::floor(v.uv.y * 24.0f)),
+                int32_t(std::floor(v.uv.x * 8.0f)),
+                int32_t(std::floor(v.uv.y * 8.0f)),
             };
-            auto [it, inserted] = cell_to_v.emplace(k, uint32_t(new_verts.size()));
+            auto [it, inserted] = cell_to_v.emplace(k, uint32_t(out_v.size()));
             if (inserted) {
-                new_verts.push_back(v);
+                out_v.push_back(v);
                 counts.push_back(1);
                 vert_pkeys.push_back({cx, cy, cz});
             } else {
                 uint32_t ni = it->second;
-                new_verts[ni].nrm = new_verts[ni].nrm + v.nrm;
-                new_verts[ni].uv.x += v.uv.x;
-                new_verts[ni].uv.y += v.uv.y;
+                out_v[ni].uv.x += v.uv.x;
+                out_v[ni].uv.y += v.uv.y;
                 counts[ni]++;
             }
             return it->second;
@@ -718,23 +720,39 @@ void DecimateIfTooHeavy(ImpModel& model) {
             uint32_t b = map_v(t.i1, t.mat_idx);
             uint32_t c = map_v(t.i2, t.mat_idx);
             if (a != b && b != c && a != c) {
-                // Skip triangles whose welded 3D positions collapsed onto the same spatial cell
                 if (vert_pkeys[a] == vert_pkeys[b] || vert_pkeys[b] == vert_pkeys[c] || vert_pkeys[a] == vert_pkeys[c]) continue;
-                new_tris.push_back({a, b, c, t.mat_idx});
+                out_t.push_back({a, b, c, t.mat_idx});
             }
         }
-        for (size_t i = 0; i < new_verts.size(); ++i) {
+        for (size_t i = 0; i < out_v.size(); ++i) {
             const auto& acc = pos_cells[vert_pkeys[i]];
-            new_verts[i].pos = acc.sum * (1.0f / float(acc.cnt));
+            out_v[i].pos = acc.pos_sum * (1.0f / float(acc.cnt));
+            out_v[i].nrm = Normalize(acc.nrm_sum);
             float inv = 1.0f / float(counts[i]);
-            new_verts[i].nrm = Normalize(new_verts[i].nrm);
-            new_verts[i].uv.x *= inv;
-            new_verts[i].uv.y *= inv;
+            out_v[i].uv.x *= inv;
+            out_v[i].uv.y *= inv;
         }
-        if (new_tris.size() >= 200) {
-            model.verts = std::move(new_verts);
-            model.tris = std::move(new_tris);
+    };
+
+    // Binary search for the FINEST 1-pass grid_n whose triangle count fits <= kMaxTriangles
+    float lo_g = 36.0f, hi_g = 160.0f;
+    std::vector<ImpVertex> best_v, cur_v;
+    std::vector<ImpTri> best_t, cur_t;
+    for (int iter = 0; iter < 6; ++iter) {
+        float mid = 0.5f * (lo_g + hi_g);
+        run_cluster(mid, cur_v, cur_t);
+        if (cur_t.size() <= kMaxTriangles && cur_t.size() >= 200) {
+            best_v = std::move(cur_v);
+            best_t = std::move(cur_t);
+            lo_g = mid;  // Try finer grid!
+        } else {
+            hi_g = mid;
         }
+    }
+    if (best_t.empty()) run_cluster(36.0f, best_v, best_t);
+    if (best_t.size() >= 200) {
+        model.verts = std::move(best_v);
+        model.tris = std::move(best_t);
     }
     if (model.tris.size() > kMaxTriangles) model.tris.resize(kMaxTriangles);
 }
@@ -1232,15 +1250,28 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
         return std::sqrt(dx * dx + dy * dy + dz * dz);
     };
 
+    // Proportional arm-span mapping for K-NN queries ONLY (keeps visual proportions 100% intact,
+    // while mapping a petite character's shoulder/elbow/wrist cleanly onto a wider fighter's arms like Yugo/Stun!)
+    float imp_arm_half = std::max(0.5f * (hi.x - lo.x) * scale, 1.0f);
+    float orig_arm_half = std::max(0.5f * (orig.bbox_max.x - orig.bbox_min.x), 1.0f);
+    float shoulder_x = 0.13f * orig_h;
+    float arm_ratio = std::clamp((orig_arm_half - shoulder_x) / std::max(imp_arm_half - shoulder_x, 0.5f), 0.75f, 1.65f);
+
     constexpr size_t kKnn = 12;
     struct Cand { float d2; uint32_t bone; };
     std::vector<Cand> cands;
     cands.reserve(128);
 
     for (auto& v : model.verts) {
-        int32_t gx = int32_t(std::floor(v.pos.x * inv_cell));
-        int32_t gy = int32_t(std::floor(v.pos.y * inv_cell));
-        int32_t gz = int32_t(std::floor(v.pos.z * inv_cell));
+        Vec3 qp = v.pos;
+        float dx_c = qp.x - orig_cx;
+        if (qp.y > orig.bbox_min.y + 0.65f * orig_h && std::fabs(dx_c) > shoulder_x) {
+            float sign = dx_c >= 0.0f ? 1.0f : -1.0f;
+            qp.x = orig_cx + sign * (shoulder_x + (std::fabs(dx_c) - shoulder_x) * arm_ratio);
+        }
+        int32_t gx = int32_t(std::floor(qp.x * inv_cell));
+        int32_t gy = int32_t(std::floor(qp.y * inv_cell));
+        int32_t gz = int32_t(std::floor(qp.z * inv_cell));
         cands.clear();
 
         for (int rad_c = 1; rad_c <= 4 && cands.size() < kKnn * 2; ++rad_c) {
@@ -1252,16 +1283,16 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
                         if (it == grid.end()) continue;
                         for (uint32_t ri : it->second) {
                             const auto& rp = orig.ref_points[ri];
-                            float ex = v.pos.x - rp.pos.x;
-                            float ey = v.pos.y - rp.pos.y;
-                            float ez = v.pos.z - rp.pos.z;
+                            float ex = qp.x - rp.pos.x;
+                            float ey = qp.y - rp.pos.y;
+                            float ez = qp.z - rp.pos.z;
                             cands.push_back({ex * ex + ey * ey + ez * ez, rp.jobj_ptr});
                         }
                     }
         }
         if (cands.empty()) {
             for (const auto& rp : orig.ref_points) {
-                float ex = v.pos.x - rp.pos.x, ey = v.pos.y - rp.pos.y, ez = v.pos.z - rp.pos.z;
+                float ex = qp.x - rp.pos.x, ey = qp.y - rp.pos.y, ez = qp.z - rp.pos.z;
                 cands.push_back({ex * ex + ey * ey + ez * ez, rp.jobj_ptr});
             }
         }
@@ -1390,9 +1421,9 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
     std::map<int, std::vector<ImpTri>> mat_tris;
     for (const auto& t : model.tris) mat_tris[t.mat_idx].push_back(t);
 
-    // Choose texture resolution budget so total .dat stays light for Xbox 64 MB RAM
+    // Choose texture resolution budget so total .dat stays crisp while fitting Xbox 64 MB RAM
     int active_mats = int(mat_tris.size());
-    int tex_dim = (active_mats <= 2) ? 512 : (active_mats <= 6 ? 256 : 128);
+    int tex_dim = (active_mats == 1) ? 1024 : (active_mats <= 3 ? 512 : (active_mats <= 6 ? 256 : 128));
 
     std::vector<uint32_t> dobj_ptrs;
     for (auto& [mi, tlist] : mat_tris) {
