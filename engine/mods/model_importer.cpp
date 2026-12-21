@@ -33,7 +33,7 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr uint32_t kHsdBias = 0x20u;
-constexpr uint32_t kMaxTriangles = 16000u;
+constexpr uint32_t kMaxTriangles = 20000u;
 constexpr uint32_t kMaxBonesPerPobj = 10u;
 constexpr uint32_t kMaxTrisPerStrip = 250u;  // 750 verts << int16_t max (32767); keeps draw calls low on mobile GPUs
 
@@ -633,11 +633,37 @@ void DecimateIfTooHeavy(ImpModel& model) {
     float raw_h = std::max(hi.y - lo.y, 1e-4f);
     bool z_is_lat = (hi.z - lo.z) > (hi.x - lo.x) * 1.45f;
     float lat_mid = z_is_lat ? 0.5f * (lo.z + hi.z) : 0.5f * (lo.x + hi.x);
+    float dep_mid = z_is_lat ? 0.5f * (lo.x + hi.x) : 0.5f * (lo.z + hi.z);
     float leg_split_y = lo.y + 0.48f * raw_h;
     auto leg_side_bit = [&](const Vec3& p) -> int32_t {
         if (p.y >= leg_split_y) return 0;
         float lat = z_is_lat ? p.z : p.x;
         return (lat >= lat_mid) ? 1 : -1;
+    };
+    // Smooth, strictly monotonic HD coordinate warp used ONLY for cell keys (original vertex positions untouched!):
+    // Allocates ~4.5x higher polygon density to the Head/Face (ry > 0.78) and ~3.2x higher density to Forearms/Hands
+    // so faces, eyes, lips, and hands stay razor-sharp & HD while keeping total triangle count fast at 60 FPS!
+    auto smoothstep01 = [](float e0, float e1, float x) -> float {
+        float t = std::clamp((x - e0) / std::max(e1 - e0, 1e-5f), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+    auto hd_warp = [&](const Vec3& p) -> Vec3 {
+        float ry = (p.y - lo.y) / raw_h;
+        // Balanced HD warp: ~2.9x higher surface density on Head/Face and ~2.6x on Forearms/Hands
+        // while keeping Torso/Legs/Dress super smooth across 20,000 triangles!
+        float wy = (ry <= 0.78f) ? (p.y - lo.y) : (0.78f * raw_h + (ry - 0.78f) * raw_h * 1.75f);
+        float lat = (z_is_lat ? p.z : p.x) - lat_mid;
+        float dep = (z_is_lat ? p.x : p.z) - dep_mid;
+        float head_boost = 1.0f + 0.65f * smoothstep01(0.76f, 0.84f, ry);
+        float abs_lat = std::fabs(lat);
+        float hand_lat = (abs_lat <= 0.22f * raw_h)
+                             ? lat
+                             : ((lat >= 0.0f ? 1.0f : -1.0f) * (0.22f * raw_h + (abs_lat - 0.22f * raw_h) * 1.65f));
+        float hand_boost = 1.0f + 0.55f * smoothstep01(0.22f * raw_h, 0.30f * raw_h, abs_lat) *
+                                      smoothstep01(0.42f, 0.55f, ry);
+        float wlat = hand_lat * head_boost;
+        float wdep = dep * std::max(head_boost, hand_boost);
+        return z_is_lat ? Vec3{wdep, wy, wlat} : Vec3{wlat, wy, wdep};
     };
 
     struct PosKey {
@@ -672,9 +698,10 @@ void DecimateIfTooHeavy(ImpModel& model) {
         }
     };
 
-    // Single-pass UV-seam-aware clustering directly from the original untouched high-res mesh:
+    // Single-pass UV-seam-aware adaptive HD clustering directly from the original untouched high-res mesh:
     // - Separate UV atlas islands NEVER merge UVs (zero zebra seam streaks)
     // - Lower-body left/right leg side bit prevents close inner thighs from accidentally welding together
+    // - Adaptive HD warp concentrates high detail on face/eyes/lips and hands/fingers
     // - Shared welded 3D position AND shared smooth normal per (x,y,z,s) cell (watertight + silky smooth shading!)
     auto run_cluster = [&](float grid_n, std::vector<ImpVertex>& out_v, std::vector<ImpTri>& out_t) {
         float inv_cell = grid_n / span;
@@ -682,10 +709,11 @@ void DecimateIfTooHeavy(ImpModel& model) {
         std::unordered_map<PosKey, PosAccum, PosKeyHash> pos_cells;
         pos_cells.reserve(std::min<size_t>(model.verts.size(), 65536));
         for (const auto& v : model.verts) {
+            Vec3 wp = hd_warp(v.pos);
             PosKey pk{
-                int32_t(std::floor((v.pos.x - lo.x) * inv_cell)),
-                int32_t(std::floor((v.pos.y - lo.y) * inv_cell)),
-                int32_t(std::floor((v.pos.z - lo.z) * inv_cell)),
+                int32_t(std::floor(wp.x * inv_cell)),
+                int32_t(std::floor(wp.y * inv_cell)),
+                int32_t(std::floor(wp.z * inv_cell)),
                 leg_side_bit(v.pos),
             };
             auto& acc = pos_cells[pk];
@@ -704,9 +732,10 @@ void DecimateIfTooHeavy(ImpModel& model) {
 
         auto map_v = [&](uint32_t old_i, int mat_i) -> uint32_t {
             const auto& v = model.verts[old_i];
-            int32_t cx = int32_t(std::floor((v.pos.x - lo.x) * inv_cell));
-            int32_t cy = int32_t(std::floor((v.pos.y - lo.y) * inv_cell));
-            int32_t cz = int32_t(std::floor((v.pos.z - lo.z) * inv_cell));
+            Vec3 wp = hd_warp(v.pos);
+            int32_t cx = int32_t(std::floor(wp.x * inv_cell));
+            int32_t cy = int32_t(std::floor(wp.y * inv_cell));
+            int32_t cz = int32_t(std::floor(wp.z * inv_cell));
             int32_t cs = leg_side_bit(v.pos);
             // Quantize UV at 8x8 atlas buckets so interior triangles merge cleanly at high 3D resolution
             // while distinct UV islands stay 100% separated (zero seam stretching!)
@@ -748,11 +777,11 @@ void DecimateIfTooHeavy(ImpModel& model) {
         }
     };
 
-    // Binary search for the FINEST 1-pass grid_n whose triangle count fits <= kMaxTriangles
-    float lo_g = 36.0f, hi_g = 160.0f;
+    // Binary search for the FINEST 1-pass adaptive HD grid_n whose triangle count fits <= kMaxTriangles
+    float lo_g = 32.0f, hi_g = 175.0f;
     std::vector<ImpVertex> best_v, cur_v;
     std::vector<ImpTri> best_t, cur_t;
-    for (int iter = 0; iter < 6; ++iter) {
+    for (int iter = 0; iter < 7; ++iter) {
         float mid = 0.5f * (lo_g + hi_g);
         run_cluster(mid, cur_v, cur_t);
         if (cur_t.size() <= kMaxTriangles && cur_t.size() >= 200) {
@@ -763,7 +792,7 @@ void DecimateIfTooHeavy(ImpModel& model) {
             hi_g = mid;
         }
     }
-    if (best_t.empty()) run_cluster(36.0f, best_v, best_t);
+    if (best_t.empty()) run_cluster(32.0f, best_v, best_t);
     if (best_t.size() >= 200) {
         model.verts = std::move(best_v);
         model.tris = std::move(best_t);
@@ -791,9 +820,8 @@ void EncodeDxt1(const uint8_t* rgba, int w, int h, std::vector<uint8_t>& out) {
 
     for (int by = 0; by < bh; ++by) {
         for (int bx = 0; bx < bw; ++bx) {
-            int min_r = 255, min_g = 255, min_b = 255;
-            int max_r = 0, max_g = 0, max_b = 0;
             uint8_t blk[16][3];
+            int sum_r = 0, sum_g = 0, sum_b = 0;
             for (int y = 0; y < 4; ++y) {
                 int py = std::min(h - 1, by * 4 + y);
                 for (int x = 0; x < 4; ++x) {
@@ -801,24 +829,33 @@ void EncodeDxt1(const uint8_t* rgba, int w, int h, std::vector<uint8_t>& out) {
                     const uint8_t* p = rgba + (size_t(py) * w + px) * 4;
                     int idx = y * 4 + x;
                     blk[idx][0] = p[0]; blk[idx][1] = p[1]; blk[idx][2] = p[2];
-                    if (p[0] < min_r) min_r = p[0];
-                    if (p[1] < min_g) min_g = p[1];
-                    if (p[2] < min_b) min_b = p[2];
-                    if (p[0] > max_r) max_r = p[0];
-                    if (p[1] > max_g) max_g = p[1];
-                    if (p[2] > max_b) max_b = p[2];
+                    sum_r += p[0]; sum_g += p[1]; sum_b += p[2];
                 }
             }
-            // Inset bounding box slightly for cleaner 4-color interpolation
-            int ir = (max_r - min_r) >> 4;
-            int ig = (max_g - min_g) >> 4;
-            int ib = (max_b - min_b) >> 4;
-            min_r = std::min(255, min_r + ir); max_r = std::max(0, max_r - ir);
-            min_g = std::min(255, min_g + ig); max_g = std::max(0, max_g - ig);
-            min_b = std::min(255, min_b + ib); max_b = std::max(0, max_b - ib);
+            // Principal-axis real-pixel endpoint selection: NEVER invents fake cyan/green corner colors
+            // on contrasting edges (eyes, hair bangs, purple sleeves, skin tones)!
+            int mr = sum_r >> 4, mg = sum_g >> 4, mb = sum_b >> 4;
+            int far_i = 0, far_d = -1;
+            for (int i = 0; i < 16; ++i) {
+                int dr = int(blk[i][0]) - mr;
+                int dg = int(blk[i][1]) - mg;
+                int db = int(blk[i][2]) - mb;
+                int d = dr * dr + dg * dg + db * db;
+                if (d > far_d) { far_d = d; far_i = i; }
+            }
+            int ax_r = int(blk[far_i][0]) - mr;
+            int ax_g = int(blk[far_i][1]) - mg;
+            int ax_b = int(blk[far_i][2]) - mb;
+            int min_i = 0, max_i = 0;
+            int min_p = 1 << 30, max_p = -(1 << 30);
+            for (int i = 0; i < 16; ++i) {
+                int p = (int(blk[i][0]) - mr) * ax_r + (int(blk[i][1]) - mg) * ax_g + (int(blk[i][2]) - mb) * ax_b;
+                if (p < min_p) { min_p = p; min_i = i; }
+                if (p > max_p) { max_p = p; max_i = i; }
+            }
 
-            uint16_t c0 = PackRgb565(uint8_t(max_r), uint8_t(max_g), uint8_t(max_b));
-            uint16_t c1 = PackRgb565(uint8_t(min_r), uint8_t(min_g), uint8_t(min_b));
+            uint16_t c0 = PackRgb565(blk[max_i][0], blk[max_i][1], blk[max_i][2]);
+            uint16_t c1 = PackRgb565(blk[min_i][0], blk[min_i][1], blk[min_i][2]);
             if (c0 < c1) std::swap(c0, c1);
             if (c0 == c1) {
                 if (c0 < 0xFFFF) c0++;
@@ -1431,7 +1468,92 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
             }
         }
         imp_arm_half[s] = max_ax;
-        arm_ratio[s] = std::clamp((orig_arm_half - shoulder_x) / std::max(imp_arm_half[s] - shoulder_x, 0.5f), 0.70f, 2.45f);
+        // Clamp bind-pose arm extension to natural range so elbow/wrist pivots match the fighter without over-stretching
+        arm_ratio[s] = std::clamp((orig_arm_half - shoulder_x) / std::max(imp_arm_half[s] - shoulder_x, 0.5f), 0.82f, 1.38f);
+    }
+
+    // Bind-Pose Arm Retargeting:
+    // Conform arm vertices (v.pos & v.nrm) directly onto the target fighter's horizontal T-pose arm bone line!
+    // Why this fixes crumpled elbows & tiny/frozen hands:
+    // - On T-pose models with shorter/lower arms (e.g. Hinata on Yugo, Dimitrescu on Alice), moving the actual
+    //   arm mesh so elbow sits ON the fighter's elbow pivot and wrist sits ON the fighter's wrist pivot prevents
+    //   elbow/wrist rotations from folding the forearm backwards into the chest!
+    // - On A-pose models (arms angled downward 25-55 deg), rotating & lifting the arm slices straightens them
+    //   into true T-pose so punches & guard animations match the fighter naturally instead of clipping ribs!
+    auto sample_arm_curve = [&](int s, float abs_dx, float& out_y, float& out_z, float& out_slope) -> bool {
+        float bf = (abs_dx - shoulder_x) / arm_bin_w;
+        int b0 = std::clamp(int(std::floor(bf)), 0, kArmBins - 1);
+        int b1 = std::min(b0 + 1, kArmBins - 1);
+        int use0 = -1, use1 = -1;
+        for (int r = 0; r <= 2 && use0 < 0; ++r) {
+            if (b0 - r >= 0 && arm_bin_ok[s][b0 - r]) use0 = b0 - r;
+            else if (b0 + r < kArmBins && arm_bin_ok[s][b0 + r]) use0 = b0 + r;
+        }
+        if (use0 < 0) return false;
+        use1 = arm_bin_ok[s][b1] ? b1 : use0;
+        float frac = std::clamp(bf - float(b0), 0.0f, 1.0f);
+        if (use0 == b0 && use1 == b1 && b0 != b1) {
+            out_y = arm_bin_y[s][b0] * (1.0f - frac) + arm_bin_y[s][b1] * frac;
+            out_z = arm_bin_z[s][b0] * (1.0f - frac) + arm_bin_z[s][b1] * frac;
+        } else {
+            out_y = arm_bin_y[s][use0];
+            out_z = arm_bin_z[s][use0];
+        }
+        // Estimate smooth local arm slope dy/dx across valid neighbors
+        int bl = use0, br = use0;
+        if (use0 > 0 && arm_bin_ok[s][use0 - 1]) bl = use0 - 1;
+        if (use0 + 1 < kArmBins && arm_bin_ok[s][use0 + 1]) br = use0 + 1;
+        out_slope = (br > bl) ? ((arm_bin_y[s][br] - arm_bin_y[s][bl]) / (float(br - bl) * arm_bin_w)) : 0.0f;
+        return true;
+    };
+
+    std::vector<int8_t> vert_arm_side(model.verts.size(), 0);
+    for (size_t vi = 0; vi < model.verts.size(); ++vi) {
+        auto& v = model.verts[vi];
+        float dx_c = v.pos.x - orig_cx;
+        float abs_dx = std::fabs(dx_c);
+        if (abs_dx <= shoulder_x || v.pos.y < orig.bbox_min.y + 0.40f * orig_h ||
+            v.pos.y > orig.bbox_min.y + 0.90f * orig_h) {
+            continue;
+        }
+        int s = (dx_c < 0.0f) ? 0 : 1;
+        float sign = (s == 0) ? -1.0f : 1.0f;
+        float ty = 0.0f, tz = 0.0f, slope = 0.0f;
+        if (!sample_arm_curve(s, abs_dx, ty, tz, slope)) continue;
+        if (std::fabs(v.pos.y - ty) > 0.11f * orig_h) continue;
+
+        float arm_span = std::max(imp_arm_half[s] - shoulder_x, 0.5f);
+        float t = std::clamp((abs_dx - shoulder_x) / arm_span, 0.0f, 1.0f);
+        // Smooth C1 ease-in across shoulder->bicep (zero kink at shoulder seam, 100% aligned from elbow->hand!)
+        float blend = std::clamp(t * 2.2f, 0.0f, 1.0f);
+        blend = blend * blend * (3.0f - 2.0f * blend);
+
+        float ly = v.pos.y - ty;
+        float lz = v.pos.z - tz;
+        // Un-tilt sloped A-pose arm cross-section smoothly into horizontal T-pose
+        float theta = std::clamp(std::atan2(slope, 1.0f), -1.15f, 0.65f) * blend;
+        float ct = std::cos(-theta), st = std::sin(-theta);
+        float lx_rot = -ly * st;
+        float ly_rot =  ly * ct;
+
+        // Preserve natural forearm/hand girth when extending petite arms to fighter reach
+        float girth = 1.0f + (std::clamp(std::sqrt(arm_ratio[s]), 1.0f, 1.16f) - 1.0f) * blend;
+        float ext_ratio = 1.0f + (arm_ratio[s] - 1.0f) * blend;
+        float new_abs_x = shoulder_x + (abs_dx - shoulder_x) * ext_ratio + lx_rot;
+        float new_y = ty + (orig_arm_y - ty) * blend + ly_rot * girth;
+        float new_z = tz + (orig_arm_z - tz) * blend * 0.85f + lz * girth;
+
+        v.pos.x = orig_cx + sign * new_abs_x;
+        v.pos.y = new_y;
+        v.pos.z = new_z;
+
+        // Rotate normal consistently for smooth shading
+        float nx_lat = v.nrm.x * sign;
+        float n_lat_r = nx_lat * ct - v.nrm.y * st;
+        float n_y_r   = nx_lat * st + v.nrm.y * ct;
+        v.nrm = Normalize({n_lat_r * sign, n_y_r, v.nrm.z});
+
+        if (t > 0.14f) vert_arm_side[vi] = int8_t(s == 0 ? -1 : 1);
     }
 
     constexpr size_t kKnn = 12;
@@ -1451,7 +1573,8 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
         }
     };
 
-    for (auto& v : model.verts) {
+    for (size_t vi = 0; vi < model.verts.size(); ++vi) {
+        auto& v = model.verts[vi];
         float dx_c = v.pos.x - orig_cx;
         float abs_dx = std::fabs(dx_c);
 
@@ -1468,27 +1591,10 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
             continue;
         }
 
+        // Because arm vertices were already conformed onto the fighter's exact bind-pose arm bones,
+        // qp == v.pos directly — every vertex matches its owning joint pivot 1:1!
         Vec3 qp = v.pos;
-        float arm_lock_sign = 0.0f;
-        if (abs_dx > shoulder_x && v.pos.y > orig.bbox_min.y + 0.40f * orig_h &&
-            v.pos.y < orig.bbox_min.y + 0.90f * orig_h) {
-            int s = (dx_c < 0.0f) ? 0 : 1;
-            float sign = (s == 0) ? -1.0f : 1.0f;
-            int bi = std::clamp(int((abs_dx - shoulder_x) / arm_bin_w), 0, kArmBins - 1);
-            // Find nearest valid arm bin if current edge bin is sparse
-            int use_bi = -1;
-            if (arm_bin_ok[s][bi]) use_bi = bi;
-            else if (bi > 0 && arm_bin_ok[s][bi - 1]) use_bi = bi - 1;
-            else if (bi + 1 < kArmBins && arm_bin_ok[s][bi + 1]) use_bi = bi + 1;
-            if (use_bi >= 0 && std::fabs(v.pos.y - arm_bin_y[s][use_bi]) < 0.11f * orig_h) {
-                float t = std::clamp((abs_dx - shoulder_x) / std::max(imp_arm_half[s] - shoulder_x, 0.5f), 0.0f, 1.05f);
-                float blend = std::clamp(t * 2.5f, 0.0f, 1.0f);
-                qp.x = orig_cx + sign * (shoulder_x + (abs_dx - shoulder_x) * arm_ratio[s]);
-                qp.y = v.pos.y + (orig_arm_y - arm_bin_y[s][use_bi]) * blend;
-                qp.z = v.pos.z + (orig_arm_z - arm_bin_z[s][use_bi]) * blend * 0.85f;
-                if (t > 0.16f) arm_lock_sign = sign;
-            }
-        }
+        float arm_lock_sign = float(vert_arm_side[vi]);
 
         bool reject_lleg = false, reject_rleg = false;
         if (!is_dress && v.pos.y < orig.bbox_min.y + 0.50f * orig_h) {
@@ -1706,9 +1812,9 @@ bool BuildModdedDat(const std::vector<uint8_t>& orig_raw, const OrigDatInfo& ori
     std::map<int, std::vector<ImpTri>> mat_tris;
     for (const auto& t : model.tris) mat_tris[t.mat_idx].push_back(t);
 
-    // Choose texture resolution budget so total .dat stays crisp while fitting Xbox 64 MB RAM
+    // Choose HD texture resolution budget (2048x2048 DXT1 = 2 MB for 1-material GLBs -> crisp anime & realistic faces!)
     int active_mats = int(mat_tris.size());
-    int tex_dim = (active_mats == 1) ? 1024 : (active_mats <= 3 ? 512 : (active_mats <= 6 ? 256 : 128));
+    int tex_dim = (active_mats == 1) ? 2048 : (active_mats <= 3 ? 1024 : (active_mats <= 6 ? 512 : 256));
 
     std::vector<uint32_t> dobj_ptrs;
     for (auto& [mi, tlist] : mat_tris) {

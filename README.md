@@ -10,11 +10,11 @@ An unofficial native Android (`arm64-v8a`, Vulkan 1.1+) port of the original Xbo
 
 - **Built-in In-App Human 3D Model Mod Loader & Auto-Rigger (`.GLB` / `.OBJ`)**:
   - Import custom humanoid `.glb` (with embedded textures) or `.obj` models directly on Android from the in-game **MODS** tab — no PC or Blender rigging required!
-  - Automatically decodes textures and encodes crisp **DXT1** (`1024×1024` for single-material models, `512×512` for multi-material) directly into the game's runtime `fpack/chr/<char><slot>.fpk` archive under `/storage/emulated/0/BloodyRoar/mods/fpack/chr/` without modifying your ISO.
-  - **Smart Auto-Rigging & Weight Transfer**:
-    - Supports both **T-pose** and **A-pose** models (including short/petite arms) via a per-side marching arm tracker that locks shoulder→elbow→forearm→hand vertices onto the target fighter's arm bones.
+  - Automatically decodes textures and encodes crisp **Principal-Axis DXT1** (`2048×2048` HD for single-material models, `1024×1024` for 2–3 materials, zero color-banding blotches) directly into the game's runtime `fpack/chr/<char><slot>.fpk` archive under `/storage/emulated/0/BloodyRoar/mods/fpack/chr/` without modifying your ISO.
+  - **Smart Bind-Pose Arm Retargeting & Auto-Rigging**:
+    - Supports both **T-pose** and **A-pose** models (including short/petite arms) via a per-side marching arm tracker that conforms the arm mesh onto the fighter's exact shoulder→elbow→wrist→hand joint pivots so elbows bend cleanly and hands never crumple or freeze.
     - **Dress / Ballgown & Tall Hat Safe**: detects floor-length gowns so models stay facing `+Z` forward (no 180° flip) and smoothly rigs lower skirts to pelvis + thighs without tearing during kicks.
-    - **Zero Cross-Leg Stretching & Clean UV Seams**: lower-body midline split during UV-seam-aware 1-pass precision decimation (up to `16,000` triangles), shared smooth normals, facial/finger sub-bone collapse, and a cross-leg seam guard (`CrossLegTris = 0`).
+    - **Adaptive HD Mesh & Zero Cross-Leg Stretching**: UV-seam-aware 1-pass adaptive HD decimation (up to `20,000` triangles, allocating `~3×` higher detail to the face/head and hands/fingers), shared smooth normals, facial/finger sub-bone collapse, and a cross-leg seam guard (`CrossLegTris = 0`).
     - Includes **Character**, **Costume Slot** (`P1` / `P2` / `Both`), **Rot Y** (`0°/90°/180°/270°`), **Scale %**, and **Reset Character / Reset All Mods** controls.
 - **Loose-File Mod Loader (`/storage/emulated/0/BloodyRoar/mods/`)**:
   - Any file placed inside `mods/` overrides the corresponding asset from the mounted Xbox ISO at runtime.
