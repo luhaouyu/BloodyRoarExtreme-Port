@@ -231,12 +231,14 @@ JNIEXPORT void JNICALL Java_com_brextreme_port_NativeEngine_nativeClearLogs(JNIE
 }
 
 JNIEXPORT jstring JNICALL Java_com_brextreme_port_NativeEngine_nativeImportHumanModel(
-    JNIEnv* env, jclass, jstring jModelPath, jstring jCharCode, jint costumeSlot, jint rotYDeg, jint scalePct) {
+    JNIEnv* env, jclass, jstring jModelPath, jstring jCharCode, jint costumeSlot, jint rotYDeg, jint scalePct,
+    jint rigMode) {
     br::mods::ImportOptions opts;
     opts.char_code = FromJString(env, jCharCode);
     opts.costume_slot = int(costumeSlot);
     opts.rot_y_deg = int(rotYDeg);
     opts.scale_pct = int(scalePct);
+    opts.manual_rig = (int(rigMode) == 1);
     auto r = br::mods::ImportHumanModel(FromJString(env, jModelPath), opts);
     std::string out = (r.ok ? "OK|" : "ERR|") + r.message;
     return env->NewStringUTF(out.c_str());

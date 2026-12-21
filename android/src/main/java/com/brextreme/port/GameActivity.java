@@ -55,6 +55,7 @@ public class GameActivity extends SDLActivity {
     private int pendingModCostumeSlot = 0;
     private int pendingModRotDeg = 0;
     private int pendingModScalePct = 100;
+    private int pendingModRigMode = 0;
 
     @Override
     protected String[] getLibraries() {
@@ -146,12 +147,13 @@ public class GameActivity extends SDLActivity {
         }
     }
 
-    private void pickHumanModel(String charCode, String charName, int costumeSlot, int rotYDeg, int scalePct) {
+    private void pickHumanModel(String charCode, String charName, int costumeSlot, int rotYDeg, int scalePct, int rigMode) {
         pendingModCharCode = charCode;
         pendingModCharName = charName;
         pendingModCostumeSlot = costumeSlot;
         pendingModRotDeg = rotYDeg;
         pendingModScalePct = scalePct;
+        pendingModRigMode = rigMode;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
@@ -194,7 +196,11 @@ public class GameActivity extends SDLActivity {
         final int slot = pendingModCostumeSlot;
         final int rot = pendingModRotDeg;
         final int scale = pendingModScalePct;
-        android.widget.Toast.makeText(this, "Auto-rigging " + charName + " (Human)...", android.widget.Toast.LENGTH_SHORT).show();
+        final int rigMode = pendingModRigMode;
+        final String modeLabel = (rigMode == 1)
+                ? "Manual Rig (GLB) " + charName + "..."
+                : "Auto-Rig (Beta) " + charName + " — beberapa model mungkin masih bug...";
+        android.widget.Toast.makeText(this, modeLabel, android.widget.Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             File tmp = new File(getCacheDir(), "import_model.tmp");
             String msg;
@@ -210,7 +216,8 @@ public class GameActivity extends SDLActivity {
                 return;
             }
             try {
-                String res = NativeEngine.nativeImportHumanModel(tmp.getAbsolutePath(), charCode, slot, rot, scale);
+                String res = NativeEngine.nativeImportHumanModel(
+                        tmp.getAbsolutePath(), charCode, slot, rot, scale, rigMode);
                 if (res != null && res.startsWith("OK|")) {
                     msg = charName + ": " + res.substring(3);
                 } else if (res != null && res.startsWith("ERR|")) {
@@ -313,8 +320,8 @@ public class GameActivity extends SDLActivity {
             }
 
             @Override
-            public void onPickHumanModel(String charCode, String charName, int costumeSlot, int rotYDeg, int scalePct) {
-                pickHumanModel(charCode, charName, costumeSlot, rotYDeg, scalePct);
+            public void onPickHumanModel(String charCode, String charName, int costumeSlot, int rotYDeg, int scalePct, int rigMode) {
+                pickHumanModel(charCode, charName, costumeSlot, rotYDeg, scalePct, rigMode);
             }
 
             @Override

@@ -28,7 +28,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
     public interface Callbacks {
         void onSettingsChanged(SettingsStore updated);
         void onStartLayoutEditor();
-        void onPickHumanModel(String charCode, String charName, int costumeSlot, int rotYDeg, int scalePct);
+        void onPickHumanModel(String charCode, String charName, int costumeSlot, int rotYDeg, int scalePct, int rigMode);
         void onCloseOverlay();
         void onExitToLauncher();
     }
@@ -53,6 +53,7 @@ public class ConsoleOverlayMenu extends FrameLayout {
 
     private int modCharIndex = 0;
     private int modCostumeSlot = 0;  // 0=P1 (0000), 1=P2 (0100), 2=Both
+    private int modRigMode = 0;      // 0=Auto-Rig (Beta), 1=Manual Rig (GLB skin/weights)
     private int modRotDeg = 0;       // 0, 90, 180, 270
     private int modScalePct = 100;   // 80..120
 
@@ -411,6 +412,28 @@ public class ConsoleOverlayMenu extends FrameLayout {
                 modCharIndex = (modCharIndex + (dir < 0 ? -1 : 1) + MOD_CHAR_CODES.length) % MOD_CHAR_CODES.length;
                 rebuildTabContent();
             });
+            final String[] rigModes = {"Auto-Rig (Beta)", "Manual Rig (GLB)"};
+            addOptionRow("Rig Mode", () -> rigModes[modRigMode % rigModes.length], dir -> {
+                modRigMode = (modRigMode + (dir < 0 ? -1 : 1) + rigModes.length) % rigModes.length;
+                rebuildTabContent();
+            });
+            // Prominent mode banner: warns clearly when Auto-Rig is selected, or confirms Manual Rig GLB mode
+            TextView rigBanner = new TextView(getContext());
+            rigBanner.setTextSize(10.5f);
+            rigBanner.setPadding(dp(10), dp(7), dp(10), dp(7));
+            rigBanner.setBackground(LiquidGlassTheme.makeGlassChip(dp(8), false));
+            if (modRigMode == 0) {
+                rigBanner.setTextColor(0xFFFBBF24);
+                rigBanner.setText("\u26A0 Auto-Rig (Beta): Beberapa model mungkin masih ada bug rig/pose. Untuk hasil paling rapi, rig manual di Blender (.GLB) lalu pilih Manual Rig.");
+            } else {
+                rigBanner.setTextColor(0xFF34D399);
+                rigBanner.setText("\u2713 Manual Rig: Menggunakan tulang & weight asli dari file .GLB (Blender / Mixamo) tanpa auto-rig.");
+            }
+            LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            bannerLp.bottomMargin = dp(6);
+            listContainer.addView(rigBanner, bannerLp);
+
             final String[] slots = {"P1 (0000)", "P2 (0100)", "Both"};
             addOptionRow("Costume Slot", () -> slots[modCostumeSlot % slots.length], dir -> {
                 modCostumeSlot = (modCostumeSlot + (dir < 0 ? -1 : 1) + slots.length) % slots.length;
@@ -431,10 +454,13 @@ public class ConsoleOverlayMenu extends FrameLayout {
                 hasMod = NativeEngine.nativeHasHumanMod(MOD_CHAR_CODES[modCharIndex], modCostumeSlot);
             } catch (UnsatisfiedLinkError ignored) {}
             addInfoRow("Status (" + MOD_CHAR_NAMES[modCharIndex] + ")", hasMod ? "CUSTOM 3D MOD ACTIVE" : "Original");
-            addActionRow("Import 3D Model (.GLB / .OBJ)", "IMPORT", () -> {
+            String importLabel = (modRigMode == 1)
+                    ? "Import Rigged Model (.GLB)"
+                    : "Import 3D Model (.GLB / .OBJ)";
+            addActionRow(importLabel, "IMPORT", () -> {
                 if (callbacks != null) {
                     callbacks.onPickHumanModel(MOD_CHAR_CODES[modCharIndex], MOD_CHAR_NAMES[modCharIndex],
-                            modCostumeSlot, modRotDeg, modScalePct);
+                            modCostumeSlot, modRotDeg, modScalePct, modRigMode);
                 }
             });
             addActionRow("Reset " + MOD_CHAR_NAMES[modCharIndex] + " to Original", "RESET", () -> {
@@ -449,7 +475,9 @@ public class ConsoleOverlayMenu extends FrameLayout {
                 } catch (UnsatisfiedLinkError ignored) {}
                 rebuildTabContent();
             });
-            addInfoRow("Tip", "Use T-Pose/A-Pose .glb (Sketchfab). Beast stays original!");
+            addInfoRow("Tip", modRigMode == 1
+                    ? "Export .GLB with Armature + Skinning from Blender/Mixamo. Beast stays original!"
+                    : "Use T-Pose/A-Pose .glb (Sketchfab). Beast stays original!");
 
         } else if (currentTab == TAB_SYSTEM) {
             addToggleRow("FPS & Speed HUD", () -> settings.showFpsHud, v -> settings.showFpsHud = v);

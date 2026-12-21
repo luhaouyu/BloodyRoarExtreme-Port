@@ -106,7 +106,7 @@ public final class NativeEngine {
     public static native void nativeClearLogs();
 
     public static native String nativeImportHumanModel(
-            String modelPath, String charCode, int costumeSlot, int rotYDeg, int scalePct);
+            String modelPath, String charCode, int costumeSlot, int rotYDeg, int scalePct, int rigMode);
 
     public static native boolean nativeResetHumanModel(String charCode, int costumeSlot);
 

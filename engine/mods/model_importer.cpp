@@ -153,9 +153,17 @@ struct ImpVertex {
     Vec3 pos;
     Vec3 nrm;
     Vec2 uv;
-    uint32_t bone_a = 0;   // Primary bone JObj (assigned during auto-rig)
-    uint32_t bone_b = 0;   // Optional secondary bone JObj for smooth 2-bone joint blending
-    uint8_t weight_q = 4;  // 4 = 100% bone_a, 3 = 75/25, 2 = 50/50
+    uint32_t bone_a = 0;      // Primary bone JObj (assigned during auto/manual rig)
+    uint32_t bone_b = 0;      // Optional secondary bone JObj for smooth 2-bone joint blending
+    uint8_t weight_q = 4;     // 4 = 100% bone_a, 3 = 75/25, 2 = 50/50
+    int16_t src_joint_a = -1; // Manual GLB primary joint index (into ImpModel::joints)
+    int16_t src_joint_b = -1; // Manual GLB secondary joint index
+    float src_weight_b = 0.0f;
+};
+
+struct ImpJoint {
+    std::string name;
+    Vec3 pos{};
 };
 
 struct ImpTri {
@@ -174,6 +182,8 @@ struct ImpModel {
     std::vector<ImpVertex> verts;
     std::vector<ImpTri> tris;
     std::vector<ImpMaterial> mats;
+    std::vector<ImpJoint> joints;      // Populated when GLB contains glTF skins/JOINTS_0/WEIGHTS_0
+    bool has_manual_skin = false;
 };
 
 // ------------------------------------------------------------ Tiny JSON Parser (for glTF 2.0)
@@ -444,68 +454,57 @@ bool LoadGlb(const std::vector<uint8_t>& raw, ImpModel& out, std::string& err) {
     }
     if (out.mats.empty()) out.mats.push_back(ImpMaterial{});
 
-    // Helper to append a mesh transformed by a world matrix
-    auto append_mesh = [&](int mesh_idx, const Mat4& world_m) {
-        if (mesh_idx < 0 || size_t(mesh_idx) >= meshes->arr.size()) return;
-        const JVal& mesh = meshes->arr[size_t(mesh_idx)];
-        const JVal* prims = mesh.get("primitives");
-        if (!prims) return;
-        for (const JVal& pr : prims->arr) {
-            int mode = pr.get("mode") ? pr.get("mode")->as_int(4) : 4;
-            if (mode != 4) continue;  // TRIANGLES only
-            const JVal* attrs = pr.get("attributes");
-            if (!attrs || !attrs->get("POSITION")) continue;
-            std::vector<float> pos_f, nrm_f, uv_f;
-            if (!read_accessor_floats(attrs->get("POSITION")->as_int(-1), 3, pos_f)) continue;
-            bool has_nrm = attrs->get("NORMAL") && read_accessor_floats(attrs->get("NORMAL")->as_int(-1), 3, nrm_f);
-            bool has_uv = attrs->get("TEXCOORD_0") && read_accessor_floats(attrs->get("TEXCOORD_0")->as_int(-1), 2, uv_f);
-            size_t vcnt = pos_f.size() / 3;
-            std::vector<uint32_t> idx;
-            if (pr.get("indices")) {
-                if (!read_accessor_indices(pr.get("indices")->as_int(-1), idx)) continue;
-            } else {
-                idx.resize(vcnt);
-                for (size_t i = 0; i < vcnt; ++i) idx[i] = uint32_t(i);
-            }
-            int mat_i = pr.get("material") ? pr.get("material")->as_int(0) : 0;
-            if (mat_i < 0 || size_t(mat_i) >= out.mats.size()) mat_i = 0;
-
-            uint32_t base_v = uint32_t(out.verts.size());
-            out.verts.resize(base_v + vcnt);
-            for (size_t i = 0; i < vcnt; ++i) {
-                Vec3 p{pos_f[i * 3], pos_f[i * 3 + 1], pos_f[i * 3 + 2]};
-                Vec3 n = has_nrm ? Vec3{nrm_f[i * 3], nrm_f[i * 3 + 1], nrm_f[i * 3 + 2]} : Vec3{0, 1, 0};
-                Vec2 uv = has_uv ? Vec2{uv_f[i * 2], uv_f[i * 2 + 1]} : Vec2{0.5f, 0.5f};
-                out.verts[base_v + i] = {XformPt(world_m, p), XformDir(world_m, n), uv, 0, 0, 4};
-            }
-            for (size_t k = 0; k + 2 < idx.size(); k += 3) {
-                uint32_t a = idx[k], b = idx[k + 1], c = idx[k + 2];
-                if (a >= vcnt || b >= vcnt || c >= vcnt || a == b || b == c || a == c) continue;
-                out.tris.push_back({base_v + a, base_v + b, base_v + c, mat_i});
-            }
+    auto read_accessor_u32_vec = [&](int acc_idx, size_t want_elems, std::vector<uint32_t>& dst) -> bool {
+        if (acc_idx < 0 || size_t(acc_idx) >= accs->arr.size()) return false;
+        const JVal& ac = accs->arr[size_t(acc_idx)];
+        int bv_idx = ac.get("bufferView") ? ac.get("bufferView")->as_int(-1) : -1;
+        int ctype = ac.get("componentType") ? ac.get("componentType")->as_int(0) : 0;
+        size_t count = size_t(ac.get("count") ? ac.get("count")->as_int(0) : 0);
+        size_t aoff = size_t(ac.get("byteOffset") ? ac.get("byteOffset")->as_int(0) : 0);
+        std::string tstr = ac.get("type") ? ac.get("type")->str : "";
+        size_t ne = type_elems(tstr);
+        size_t cs = comp_size(ctype);
+        if (!ne || !cs || count == 0) return false;
+        const uint8_t* ptr = nullptr;
+        size_t blen = 0, stride = 0;
+        if (!get_bv(bv_idx, ptr, blen, stride)) return false;
+        if (stride == 0) stride = ne * cs;
+        if (aoff + (count - 1) * stride + ne * cs > blen) return false;
+        dst.assign(count * want_elems, 0u);
+        size_t copy_n = std::min(ne, want_elems);
+        for (size_t i = 0; i < count; ++i) {
+            const uint8_t* ep = ptr + aoff + i * stride;
+            for (size_t k = 0; k < copy_n; ++k) dst[i * want_elems + k] = read_u32(ep + k * cs, ctype);
         }
+        return true;
     };
 
-    // Walk scene/nodes hierarchy to apply all node transforms
+    // Precompute node world transforms & names so glTF skins (Manual Rig) can resolve exact joint positions
     const JVal* nodes = root.get("nodes");
+    std::vector<Mat4> node_world;
+    std::vector<std::string> node_name;
     if (nodes && !nodes->arr.empty()) {
-        std::vector<bool> has_parent(nodes->arr.size(), false);
-        for (const JVal& nd : nodes->arr) {
+        size_t nn = nodes->arr.size();
+        node_world.resize(nn);
+        node_name.resize(nn);
+        std::vector<bool> has_parent(nn, false);
+        for (size_t i = 0; i < nn; ++i) {
+            const JVal& nd = nodes->arr[i];
+            if (const JVal* jn = nd.get("name")) node_name[i] = jn->str;
             if (const JVal* ch = nd.get("children")) {
                 for (const JVal& ci : ch->arr) {
                     int id = ci.as_int(-1);
-                    if (id >= 0 && size_t(id) < has_parent.size()) has_parent[size_t(id)] = true;
+                    if (id >= 0 && size_t(id) < nn) has_parent[size_t(id)] = true;
                 }
             }
         }
-        std::vector<bool> visited(nodes->arr.size(), false);
-        auto walk_node = [&](auto&& self, int ni, const Mat4& parent_m) -> void {
-            if (ni < 0 || size_t(ni) >= nodes->arr.size() || visited[size_t(ni)]) return;
+        std::vector<bool> visited(nn, false);
+        auto walk_tr = [&](auto&& self, int ni, const Mat4& parent_m) -> void {
+            if (ni < 0 || size_t(ni) >= nn || visited[size_t(ni)]) return;
             visited[size_t(ni)] = true;
             const JVal& nd = nodes->arr[size_t(ni)];
             Mat4 local_m{};
             if (const JVal* jm = nd.get("matrix"); jm && jm->arr.size() == 16) {
-                // glTF matrix is column-major
                 for (int col = 0; col < 4; ++col)
                     for (int row = 0; row < 4; ++row)
                         local_m.m[row][col] = jm->arr[size_t(col * 4 + row)].as_float(row == col ? 1.0f : 0.0f);
@@ -523,16 +522,139 @@ bool LoadGlb(const std::vector<uint8_t>& raw, ImpModel& out, std::string& err) {
                 local_m = MakeTrsQuat(t, qx, qy, qz, qw, s);
             }
             Mat4 wm = Mul(parent_m, local_m);
-            if (const JVal* jm = nd.get("mesh")) append_mesh(jm->as_int(-1), wm);
+            node_world[size_t(ni)] = wm;
             if (const JVal* ch = nd.get("children")) {
                 for (const JVal& ci : ch->arr) self(self, ci.as_int(-1), wm);
             }
         };
+        for (size_t i = 0; i < nn; ++i) {
+            if (!has_parent[i]) walk_tr(walk_tr, int(i), Mat4{});
+        }
+    }
+
+    // Parse glTF skins (joint lists + bind-pose world positions via inverseBindMatrices or node world matrices)
+    std::vector<std::vector<int16_t>> skin_joint_map;
+    if (const JVal* jskins = root.get("skins"); jskins && !jskins->arr.empty()) {
+        skin_joint_map.resize(jskins->arr.size());
+        for (size_t si = 0; si < jskins->arr.size(); ++si) {
+            const JVal& sk = jskins->arr[si];
+            const JVal* jarr = sk.get("joints");
+            if (!jarr || jarr->arr.empty()) continue;
+            std::vector<float> ibms;
+            bool has_ibm = sk.get("inverseBindMatrices") &&
+                           read_accessor_floats(sk.get("inverseBindMatrices")->as_int(-1), 16, ibms);
+            skin_joint_map[si].resize(jarr->arr.size(), -1);
+            for (size_t ji = 0; ji < jarr->arr.size(); ++ji) {
+                int nid = jarr->arr[ji].as_int(-1);
+                ImpJoint jnt{};
+                if (nid >= 0 && size_t(nid) < node_name.size()) jnt.name = node_name[size_t(nid)];
+                if (has_ibm && (ji + 1) * 16 <= ibms.size()) {
+                    Mat4 ibm{};
+                    for (int col = 0; col < 4; ++col)
+                        for (int row = 0; row < 4; ++row)
+                            ibm.m[row][col] = ibms[ji * 16 + size_t(col * 4 + row)];
+                    Mat4 bind_w = InvertAffine(ibm);
+                    jnt.pos = {bind_w.m[0][3], bind_w.m[1][3], bind_w.m[2][3]};
+                } else if (nid >= 0 && size_t(nid) < node_world.size()) {
+                    const Mat4& wm = node_world[size_t(nid)];
+                    jnt.pos = {wm.m[0][3], wm.m[1][3], wm.m[2][3]};
+                }
+                int16_t gid = int16_t(out.joints.size());
+                out.joints.push_back(std::move(jnt));
+                skin_joint_map[si][ji] = gid;
+            }
+        }
+    }
+
+    // Helper to append a mesh transformed by a world matrix (and capture optional JOINTS_0 / WEIGHTS_0)
+    auto append_mesh = [&](int mesh_idx, int skin_idx, const Mat4& world_m) {
+        if (mesh_idx < 0 || size_t(mesh_idx) >= meshes->arr.size()) return;
+        const JVal& mesh = meshes->arr[size_t(mesh_idx)];
+        const JVal* prims = mesh.get("primitives");
+        if (!prims) return;
+        const std::vector<int16_t>* smap =
+            (skin_idx >= 0 && size_t(skin_idx) < skin_joint_map.size())
+                ? &skin_joint_map[size_t(skin_idx)]
+                : (!skin_joint_map.empty() ? &skin_joint_map[0] : nullptr);
+        for (const JVal& pr : prims->arr) {
+            int mode = pr.get("mode") ? pr.get("mode")->as_int(4) : 4;
+            if (mode != 4) continue;  // TRIANGLES only
+            const JVal* attrs = pr.get("attributes");
+            if (!attrs || !attrs->get("POSITION")) continue;
+            std::vector<float> pos_f, nrm_f, uv_f, wt_f;
+            std::vector<uint32_t> jnt_u;
+            if (!read_accessor_floats(attrs->get("POSITION")->as_int(-1), 3, pos_f)) continue;
+            bool has_nrm = attrs->get("NORMAL") && read_accessor_floats(attrs->get("NORMAL")->as_int(-1), 3, nrm_f);
+            bool has_uv = attrs->get("TEXCOORD_0") && read_accessor_floats(attrs->get("TEXCOORD_0")->as_int(-1), 2, uv_f);
+            bool has_skin_v = smap && !smap->empty() &&
+                              attrs->get("JOINTS_0") && attrs->get("WEIGHTS_0") &&
+                              read_accessor_u32_vec(attrs->get("JOINTS_0")->as_int(-1), 4, jnt_u) &&
+                              read_accessor_floats(attrs->get("WEIGHTS_0")->as_int(-1), 4, wt_f);
+            size_t vcnt = pos_f.size() / 3;
+            std::vector<uint32_t> idx;
+            if (pr.get("indices")) {
+                if (!read_accessor_indices(pr.get("indices")->as_int(-1), idx)) continue;
+            } else {
+                idx.resize(vcnt);
+                for (size_t i = 0; i < vcnt; ++i) idx[i] = uint32_t(i);
+            }
+            int mat_i = pr.get("material") ? pr.get("material")->as_int(0) : 0;
+            if (mat_i < 0 || size_t(mat_i) >= out.mats.size()) mat_i = 0;
+
+            // For skinned glTF meshes, vertex positions in BIND pose are already in armature/world space if
+            // inverseBindMatrices were baked in world space; apply node world_m when unskinned.
+            const Mat4& mesh_m = has_skin_v ? Mat4{} : world_m;
+            if (has_skin_v) out.has_manual_skin = true;
+
+            uint32_t base_v = uint32_t(out.verts.size());
+            out.verts.resize(base_v + vcnt);
+            for (size_t i = 0; i < vcnt; ++i) {
+                Vec3 p{pos_f[i * 3], pos_f[i * 3 + 1], pos_f[i * 3 + 2]};
+                Vec3 n = has_nrm ? Vec3{nrm_f[i * 3], nrm_f[i * 3 + 1], nrm_f[i * 3 + 2]} : Vec3{0, 1, 0};
+                Vec2 uv = has_uv ? Vec2{uv_f[i * 2], uv_f[i * 2 + 1]} : Vec2{0.5f, 0.5f};
+                ImpVertex iv{XformPt(mesh_m, p), XformDir(mesh_m, n), uv, 0, 0, 4, -1, -1, 0.0f};
+                if (has_skin_v && (i + 1) * 4 <= jnt_u.size() && (i + 1) * 4 <= wt_f.size()) {
+                    float best_wa = -1.0f, best_wb = -1.0f;
+                    int16_t best_ja = -1, best_jb = -1;
+                    for (size_t k = 0; k < 4; ++k) {
+                        uint32_t lj = jnt_u[i * 4 + k];
+                        float w = wt_f[i * 4 + k];
+                        if (w <= 1e-4f || lj >= smap->size()) continue;
+                        int16_t gj = (*smap)[lj];
+                        if (gj < 0) continue;
+                        if (gj == best_ja) { best_wa += w; continue; }
+                        if (gj == best_jb) { best_wb += w; if (best_wb > best_wa) { std::swap(best_wa, best_wb); std::swap(best_ja, best_jb); } continue; }
+                        if (w > best_wa) { best_wb = best_wa; best_jb = best_ja; best_wa = w; best_ja = gj; }
+                        else if (w > best_wb) { best_wb = w; best_jb = gj; }
+                    }
+                    if (best_ja >= 0) {
+                        iv.src_joint_a = best_ja;
+                        if (best_jb >= 0 && best_wb > 0.0f && (best_wa + best_wb) > 1e-5f) {
+                            iv.src_joint_b = best_jb;
+                            iv.src_weight_b = best_wb / (best_wa + best_wb);
+                        }
+                    }
+                }
+                out.verts[base_v + i] = iv;
+            }
+            for (size_t k = 0; k + 2 < idx.size(); k += 3) {
+                uint32_t a = idx[k], b = idx[k + 1], c = idx[k + 2];
+                if (a >= vcnt || b >= vcnt || c >= vcnt || a == b || b == c || a == c) continue;
+                out.tris.push_back({base_v + a, base_v + b, base_v + c, mat_i});
+            }
+        }
+    };
+
+    if (nodes && !nodes->arr.empty()) {
         for (size_t i = 0; i < nodes->arr.size(); ++i) {
-            if (!has_parent[i]) walk_node(walk_node, int(i), Mat4{});
+            const JVal& nd = nodes->arr[i];
+            if (const JVal* jm = nd.get("mesh")) {
+                int sk_i = nd.get("skin") ? nd.get("skin")->as_int(-1) : -1;
+                append_mesh(jm->as_int(-1), sk_i, node_world[i]);
+            }
         }
     } else {
-        for (size_t i = 0; i < meshes->arr.size(); ++i) append_mesh(int(i), Mat4{});
+        for (size_t i = 0; i < meshes->arr.size(); ++i) append_mesh(int(i), -1, Mat4{});
     }
 
     if (out.verts.empty() || out.tris.empty()) { err = "GLB contains no valid triangles"; return false; }
@@ -1206,7 +1328,13 @@ bool ParseOriginalDat(const std::vector<uint8_t>& d, OrigDatInfo& info, std::str
 
 // ------------------------------------------------------------ Auto-Align & Auto-Rig (K-NN + 2-Bone Smooth Skinning)
 
-void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptions& opts, uint32_t& out_bones_used) {
+bool AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptions& opts,
+                     uint32_t& out_bones_used, std::string& err) {
+    if (opts.manual_rig && (!model.has_manual_skin || model.joints.empty())) {
+        err = "Manual Rig butuh file .GLB yang sudah ada armature/skin (JOINTS_0 & WEIGHTS_0 dari Blender/Mixamo)! Pilih Auto-Rig untuk model tanpa tulang.";
+        return false;
+    }
+
     auto rotate_y = [&](int deg) {
         deg = ((deg % 360) + 360) % 360;
         if (deg == 0) return;
@@ -1219,6 +1347,11 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
             float nx = v.nrm.x * cr + v.nrm.z * sr;
             float nz = -v.nrm.x * sr + v.nrm.z * cr;
             v.nrm.x = nx; v.nrm.z = nz;
+        }
+        for (auto& j : model.joints) {
+            float x = j.pos.x * cr + j.pos.z * sr;
+            float z = -j.pos.x * sr + j.pos.z * cr;
+            j.pos.x = x; j.pos.z = z;
         }
     };
 
@@ -1329,6 +1462,11 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
         v.pos.y = (v.pos.y - lo.y) * scale + orig.bbox_min.y;
         v.pos.z = (v.pos.z - imp_cz) * scale + orig_cz;
     }
+    for (auto& j : model.joints) {
+        j.pos.x = (j.pos.x - imp_cx) * scale + orig_cx;
+        j.pos.y = (j.pos.y - lo.y) * scale + orig.bbox_min.y;
+        j.pos.z = (j.pos.z - imp_cz) * scale + orig_cz;
+    }
 
     // 3. Build 3D spatial hash over original fighter reference vertices for K-NN weight transfer
     float cell = std::max(orig_h / 20.0f, 0.5f);
@@ -1395,6 +1533,133 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
             float sc = bp.y + (orig.valid_inv_mtx.count(jb) ? 10.0f : 0.0f);
             if (sc > best_rt_y) { best_rt_y = sc; right_thigh_bone = jb; }
         }
+    }
+
+    // MANUAL RIG MODE: Preserve the modder's exact Blender/Mixamo vertex positions & skin weights!
+    // Maps each GLB skin joint -> Bloody Roar JObj bone via:
+    //   1) Exact hex JObj name (e.g. "0x597f4" / "JObj_597f4"),
+    //   2) Standard Mixamo / Blender / Humanoid bone names (Head, Neck, Chest, Spine, Pelvis, L/R limbs),
+    //   3) Nearest 3D Bloody Roar bone (same-side locked so Left/Right limbs never cross!).
+    if (opts.manual_rig) {
+        auto to_lower = [](const std::string& s) {
+            std::string r = s;
+            for (char& c : r) c = char(std::tolower(static_cast<unsigned char>(c)));
+            return r;
+        };
+        auto find_best_bone = [&](float target_rx, float target_ry, int side_req /* -1, 0, +1 */) -> uint32_t {
+            uint32_t best = pelvis_bone ? pelvis_bone : orig.root_jobj;
+            float best_d = 1e9f;
+            float tx = orig_cx + target_rx * orig_h;
+            float ty = orig.bbox_min.y + target_ry * orig_h;
+            for (uint32_t jb : ref_bone_set) {
+                Vec3 bp;
+                if (!bone_pos(jb, bp)) continue;
+                if (side_req < 0 && (bp.x - orig_cx) > -0.02f * orig_h) continue;
+                if (side_req > 0 && (bp.x - orig_cx) <  0.02f * orig_h) continue;
+                float dx = bp.x - tx, dy = bp.y - ty;
+                float d = dx * dx + dy * dy;
+                if (d < best_d) { best_d = d; best = jb; }
+            }
+            return best;
+        };
+        uint32_t b_head  = find_best_bone(0.0f, 0.90f, 0);
+        uint32_t b_neck  = find_best_bone(0.0f, 0.85f, 0);
+        uint32_t b_chest = find_best_bone(0.0f, 0.72f, 0);
+        uint32_t b_spine = find_best_bone(0.0f, 0.62f, 0);
+        uint32_t b_pelv  = pelvis_bone ? pelvis_bone : find_best_bone(0.0f, 0.54f, 0);
+        // Side helpers: Bloody Roar +X = character's Left (viewer's right when facing +Z), -X = character's Right
+        auto pick_side_bone = [&](int side, float rx_mag, float ry) -> uint32_t {
+            return find_best_bone(float(side) * rx_mag, ry, side);
+        };
+
+        std::vector<uint32_t> joint_to_br(model.joints.size(), b_pelv);
+        for (size_t ji = 0; ji < model.joints.size(); ++ji) {
+            const auto& jnt = model.joints[ji];
+            std::string nl = to_lower(jnt.name);
+            uint32_t mapped = 0;
+
+            // 1. Direct hex offset match (e.g. "jobj_0x597f4" or "0x597f4")
+            size_t hx = nl.find("0x");
+            if (hx != std::string::npos) {
+                uint32_t ptr = uint32_t(std::strtoul(nl.c_str() + hx + 2, nullptr, 16));
+                if (ptr && orig.world_mtx.count(ptr)) mapped = ptr;
+            }
+
+            // 2. Semantic Mixamo / Blender / Humanoid bone name match
+            if (!mapped && !nl.empty()) {
+                auto has = [&](const char* tok) { return nl.find(tok) != std::string::npos; };
+                int side = 0;
+                if (has("left") || has(".l") || has("_l") || nl.rfind("l_", 0) == 0) side = +1;
+                else if (has("right") || has(".r") || has("_r") || nl.rfind("r_", 0) == 0) side = -1;
+                // Verify side sign against joint's actual X coordinate if joint is clearly off-center
+                if (side != 0 && std::fabs(jnt.pos.x - orig_cx) > 0.04f * orig_h) {
+                    side = (jnt.pos.x >= orig_cx) ? +1 : -1;
+                }
+                if (has("head") || has("jaw") || has("eye") || has("hair")) mapped = b_head;
+                else if (has("neck")) mapped = b_neck;
+                else if (has("pelvis") || has("hips") || has("hip") || has("root")) mapped = b_pelv;
+                else if (has("upperchest") || has("chest") || has("spine2") || has("spine1")) mapped = b_chest;
+                else if (has("spine") || has("waist") || has("torso")) mapped = b_spine;
+                else if (side != 0) {
+                    if (has("shoulder") || has("clavicle")) mapped = pick_side_bone(side, 0.10f, 0.82f);
+                    else if (has("forearm") || has("lowerarm") || has("elbow")) mapped = pick_side_bone(side, 0.28f, 0.82f);
+                    else if (has("hand") || has("wrist") || has("finger") || has("thumb") || has("index") || has("middle") || has("ring") || has("pinky")) mapped = pick_side_bone(side, 0.39f, 0.82f);
+                    else if (has("upperarm") || has("arm") || has("bicep")) mapped = pick_side_bone(side, 0.18f, 0.82f);
+                    else if (has("upleg") || has("thigh")) mapped = pick_side_bone(side, 0.06f, 0.48f);
+                    else if (has("foot") || has("toe") || has("ankle")) mapped = pick_side_bone(side, 0.06f, 0.06f);
+                    else if (has("leg") || has("shin") || has("calf") || has("knee")) mapped = pick_side_bone(side, 0.06f, 0.26f);
+                }
+            }
+
+            // 3. Fallback: nearest 3D Bloody Roar reference bone (with left/right side protection)
+            if (!mapped) {
+                float best_d2 = 1e30f;
+                float jdx = jnt.pos.x - orig_cx;
+                for (uint32_t jb : ref_bone_set) {
+                    Vec3 bp;
+                    if (!bone_pos(jb, bp)) continue;
+                    float bdx = bp.x - orig_cx;
+                    if (std::fabs(jdx) > 0.03f * orig_h && std::fabs(bdx) > 0.03f * orig_h && (jdx * bdx) < 0.0f) continue;
+                    float dx = jnt.pos.x - bp.x, dy = jnt.pos.y - bp.y, dz = jnt.pos.z - bp.z;
+                    float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < best_d2) { best_d2 = d2; mapped = jb; }
+                }
+            }
+            joint_to_br[ji] = mapped ? mapped : b_pelv;
+        }
+
+        for (auto& v : model.verts) {
+            uint32_t ba = (v.src_joint_a >= 0 && size_t(v.src_joint_a) < joint_to_br.size())
+                              ? joint_to_br[size_t(v.src_joint_a)]
+                              : b_pelv;
+            uint32_t bb = (v.src_joint_b >= 0 && size_t(v.src_joint_b) < joint_to_br.size())
+                              ? joint_to_br[size_t(v.src_joint_b)]
+                              : 0u;
+            v.bone_a = ba;
+            v.bone_b = 0;
+            v.weight_q = 4;
+            if (bb && bb != ba && v.src_weight_b >= 0.22f &&
+                orig.valid_inv_mtx.count(ba) && orig.valid_inv_mtx.count(bb) &&
+                bone_dist(ba, bb) < 6.0f) {
+                if (v.src_weight_b >= 0.375f) {
+                    if (ba < bb) { v.bone_a = ba; v.bone_b = bb; }
+                    else         { v.bone_a = bb; v.bone_b = ba; }
+                    v.weight_q = 2;  // 50/50
+                } else {
+                    v.bone_a = ba;
+                    v.bone_b = bb;
+                    v.weight_q = 3;  // 75/25
+                }
+            }
+        }
+
+        std::unordered_set<uint32_t> used_bones;
+        for (const auto& v : model.verts) {
+            used_bones.insert(v.bone_a);
+            if (v.bone_b) used_bones.insert(v.bone_b);
+        }
+        out_bones_used = uint32_t(used_bones.size());
+        return true;
     }
 
     // Measure original fighter's arm skeleton geometry (arm height, Z, and half-span)
@@ -1763,6 +2028,7 @@ void AutoScaleAndRig(ImpModel& model, const OrigDatInfo& orig, const ImportOptio
         if (v.bone_b) used_bones.insert(v.bone_b);
     }
     out_bones_used = uint32_t(used_bones.size());
+    return true;
 }
 
 // ------------------------------------------------------------ Append-Replace .dat Builder
@@ -2248,7 +2514,7 @@ ImportResult ImportHumanModel(const std::string& model_path, const ImportOptions
         if (!ParseOriginalDat(orig_raw, orig, res.message)) return res;
 
         ImpModel working = model;
-        AutoScaleAndRig(working, orig, opts, bones_used);
+        if (!AutoScaleAndRig(working, orig, opts, bones_used, res.message)) return res;
 
         std::vector<uint8_t> mod_dat;
         if (!BuildModdedDat(orig_raw, orig, working, mod_dat, res.message)) return res;
@@ -2297,8 +2563,9 @@ ImportResult ImportHumanModel(const std::string& model_path, const ImportOptions
     res.triangles = uint32_t(model.tris.size());
     res.materials = uint32_t(model.mats.size());
     res.bones_used = bones_used;
-    char buf[160];
-    std::snprintf(buf, sizeof(buf), "OK! %u tris, %u bones -> restart match to apply",
+    char buf[180];
+    std::snprintf(buf, sizeof(buf), "OK (%s)! %u tris, %u bones -> restart match to apply",
+                  opts.manual_rig ? "Manual Rig" : "Auto-Rig",
                   res.triangles, res.bones_used);
     res.message = buf;
     return res;

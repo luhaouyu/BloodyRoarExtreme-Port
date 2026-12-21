@@ -11,6 +11,7 @@ struct ImportOptions {
     int costume_slot = 0;      // 0 = P1 (0000.dat), 1 = P2 (0100.dat), 2 = Both
     int rot_y_deg = 0;         // 0, 90, 180, 270
     int scale_pct = 100;       // 70..130%
+    bool manual_rig = false;   // false = Auto-Rig (Beta), true = Manual Rig (use GLB skin/JOINTS_0/WEIGHTS_0)
 };
 
 struct ImportResult {
