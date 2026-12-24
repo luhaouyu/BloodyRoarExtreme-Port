@@ -4,20 +4,24 @@
   "system": "Xbox",
   "type": "recomp",
   "status": "released",
-  "approach": "static",
+  "targets": [
+    "Android"
+  ],
+  "toolchain": "xbe_recomp",
+  "approach": "Static recompilation of Xbox default.xbe to C++20 for Android",
   "original": {
     "region": "USA",
-    "revision": "",
-    "serial": "",
     "sha1": "e58541178170e32ba71babce2c9ccf905bdb4db4"
   },
   "maintainers": [
-    "luhaouyu"
+    {
+      "name": "luhaouyu",
+      "link": "https://github.com/luhaouyu"
+    }
   ],
   "help": [
     "testing",
     "rendering"
   ],
-  "links": [],
   "notes": "Android port in C++20. Built via GitHub Actions with universal cross-vendor GPU compatibility in mind (Mali/Unisoc, Adreno, PowerVR)."
 }
