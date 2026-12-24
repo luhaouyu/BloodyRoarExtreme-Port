@@ -7,7 +7,7 @@
   "targets": [
     "Android"
   ],
-  "toolchain": "xbe_recomp",
+  "toolchain": "XboxXBE-Recomp",
   "approach": "Static recompilation of Xbox default.xbe to C++20 for Android",
   "original": {
     "region": "USA",
