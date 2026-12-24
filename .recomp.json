@@ -1,0 +1,23 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Bloody Roar Extreme",
+  "system": "Xbox",
+  "type": "recomp",
+  "status": "released",
+  "approach": "static",
+  "original": {
+    "region": "USA",
+    "revision": "",
+    "serial": "",
+    "sha1": ""
+  },
+  "maintainers": [
+    "luhaouyu"
+  ],
+  "help": [
+    "testing",
+    "rendering"
+  ],
+  "links": [],
+  "notes": "Android port in C++20. Built via GitHub Actions with universal cross-vendor GPU compatibility in mind (Mali/Unisoc, Adreno, PowerVR)."
+}
